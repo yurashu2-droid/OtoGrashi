@@ -117,12 +117,22 @@ struct MediaValidator {
     }
     guard reader.status == .completed else { throw VideoRenderError.sourceReadFailed }
     if !needsPixelDecode {
-      // Compressed H.264 packets may arrive in decode order (B-frames); sort by PTS before verifying.
+      // Compressed H.264 packets may arrive in decode order (B-frames) and carry a constant
+      // edit-list/CTTS start offset (e.g. +1..2 frames) that a decoder normally strips.
+      // Sort by PTS and verify strict 1/30s spacing relative to the first presentation timestamp.
       compressedTimestamps.sort { CMTimeCompare($0, $1) < 0 }
-      for (index, pts) in compressedTimestamps.enumerated() {
-        if CMTimeCompare(pts, CMTime(value: CMTimeValue(index), timescale: 30)) != 0 {
+      if let origin = compressedTimestamps.first {
+        let maxEditListOffset = CMTime(value: 4, timescale: 30)
+        if CMTimeCompare(origin, .zero) < 0 || CMTimeCompare(origin, maxEditListOffset) > 0 {
           frameTimestampsValid = false
-          break
+        } else {
+          for (index, pts) in compressedTimestamps.enumerated() {
+            let expected = CMTimeAdd(origin, CMTime(value: CMTimeValue(index), timescale: 30))
+            if CMTimeCompare(pts, expected) != 0 {
+              frameTimestampsValid = false
+              break
+            }
+          }
         }
       }
     }
