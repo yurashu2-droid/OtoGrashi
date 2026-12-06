@@ -29,6 +29,7 @@ import '../../features/capture/capture_state.dart';
 import '../../media/media_gateway.dart';
 import '../../media/media_presentation_gateway.dart';
 import '../../media/media_delivery_gateway.dart';
+import '../../media/sound_shooter.dart';
 import '../export/comparison_player.dart';
 import '../export/media_playback.dart';
 import 'beat_building_preview.dart';
@@ -698,6 +699,7 @@ class _CreationFlowState extends State<CreationFlow> {
         progress: widget.controller.renderProgress,
         stage: widget.controller.renderStage,
         onCancel: () => unawaited(widget.controller.cancelMaking()),
+        sounds: const PlatformSoundShooter(),
       );
     }
     if (state.preview != null ||

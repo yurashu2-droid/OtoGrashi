@@ -54,6 +54,7 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
   private let eventStream: MediaEventStreamHandler
   fileprivate let capture: CaptureService
   fileprivate let playback: PlaybackRegistry
+  private lazy var shooter = SoundShooter(audioSession: .shared)
 
   init(eventStream: MediaEventStreamHandler) {
     let store = ManagedMediaStore()
@@ -241,6 +242,27 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
           succeed(result, value: try AudioWaveformSampler().sample(url: url))
         } catch { fail(result, error: error) }
       }
+    case "soundPlay":
+      guard let arguments = call.arguments as? [String: Any],
+        let relativePath = arguments["relativePath"] as? String,
+        let key = arguments["key"] as? String,
+        let startUs = (arguments["selectionStartUs"] as? NSNumber)?.int64Value,
+        let durationUs = (arguments["selectionDurationUs"] as? NSNumber)?.int64Value,
+        let semitones = (arguments["semitones"] as? NSNumber)?.doubleValue,
+        startUs >= 0, durationUs > 0
+      else {
+        fail(result, error: CaptureServiceError.invalidMedia)
+        return
+      }
+      do {
+        let url = try store.resolve(relativePath: relativePath)
+        shooter.play(url: url, key: key, startUs: startUs, durationUs: durationUs, semitones: semitones) { [self] error in
+          if let error { fail(result, error: error) } else { succeed(result, value: nil) }
+        }
+      } catch { fail(result, error: error) }
+    case "soundStop":
+      shooter.stop()
+      succeed(result, value: nil)
     case "playbackPlay", "playbackPause", "playbackSeek", "playbackPosition",
       "playbackState":
       guard let arguments = call.arguments as? [String: Any],
@@ -629,6 +651,108 @@ final class MediaEventStreamHandler: NSObject, FlutterStreamHandler {
 
   func emit(_ event: [String: Any]) {
     DispatchQueue.main.async { [weak self] in self?.sink?(event) }
+  }
+}
+
+/// Plays the start of a recorded sound faster or slower, so it lands on a
+/// note: the toy on the making screen. Decoding happens off the main thread
+/// and is kept per sound; the engine and its four voices live on the main thread.
+final class SoundShooter {
+  private static let longest = NativePCMReader.sampleRate * 3 / 2
+  private let audioSession: AudioSessionCoordinator
+  private let engine = AVAudioEngine()
+  private let format = AVAudioFormat(
+    standardFormatWithSampleRate: Double(NativePCMReader.sampleRate), channels: 1)!
+  private let queue = DispatchQueue(label: "dev.otogurashi.sound-shooter", qos: .userInitiated)
+  private var voices: [(player: AVAudioPlayerNode, speed: AVAudioUnitVarispeed)] = []
+  private var next = 0
+  private var cache: [String: AVAudioPCMBuffer] = [:]
+  private var observer: NSObjectProtocol?
+
+  init(audioSession: AudioSessionCoordinator) {
+    self.audioSession = audioSession
+    observer = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in self?.stop() }
+  }
+
+  deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+  func play(
+    url: URL, key: String, startUs: Int64, durationUs: Int64, semitones: Double,
+    completion: @escaping (Error?) -> Void
+  ) {
+    queue.async { [self] in
+      do {
+        let buffer = try buffer(url: url, key: key, startUs: startUs, durationUs: durationUs)
+        DispatchQueue.main.async {
+          do {
+            try self.start(buffer, semitones: semitones)
+            completion(nil)
+          } catch { completion(error) }
+        }
+      } catch { DispatchQueue.main.async { completion(error) } }
+    }
+  }
+
+  func stop() {
+    for voice in voices { voice.player.stop() }
+    engine.stop()
+  }
+
+  // At most a second and a half of the chosen part, raised to a steady
+  // loudness, with short fades so nothing clicks.
+  private func buffer(url: URL, key: String, startUs: Int64, durationUs: Int64) throws -> AVAudioPCMBuffer {
+    if let cached = cache[key] { return cached }
+    let rate = Int64(NativePCMReader.sampleRate)
+    let reader = NativePCMReader()
+    let track = try reader.trackRange(url: url)
+    let start = max(track.startSample, Int(startUs * rate / 1_000_000))
+    let length = min(Int(durationUs * rate / 1_000_000), Self.longest, track.endSample - start)
+    guard length > 0 else { throw CaptureServiceError.invalidMedia }
+    let samples = try reader.readTimeline(url: url, startSample: start, durationSamples: length).samples
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+      let channel = buffer.floatChannelData?[0]
+    else { throw CaptureServiceError.invalidMedia }
+    buffer.frameLength = AVAudioFrameCount(samples.count)
+    let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+    let gain: Float = peak > 0.001 ? min(0.8 / peak, 8) : 1
+    let fadeIn = min(240, samples.count / 2), fadeOut = min(2_400, samples.count / 2)
+    for index in samples.indices {
+      var value = samples[index] * gain
+      if index < fadeIn { value *= Float(index) / Float(fadeIn) }
+      let left = samples.count - 1 - index
+      if left < fadeOut { value *= Float(left) / Float(fadeOut) }
+      channel[index] = value
+    }
+    if cache.count >= 12 { cache.removeAll() }
+    cache[key] = buffer
+    return buffer
+  }
+
+  private func start(_ buffer: AVAudioPCMBuffer, semitones: Double) throws {
+    if voices.isEmpty {
+      for _ in 0..<4 {
+        let player = AVAudioPlayerNode(), speed = AVAudioUnitVarispeed()
+        engine.attach(player)
+        engine.attach(speed)
+        engine.connect(player, to: speed, format: format)
+        engine.connect(speed, to: engine.mainMixerNode, format: format)
+        voices.append((player, speed))
+      }
+    }
+    if !engine.isRunning {
+      try audioSession.activateForPlayback()
+      try engine.start()
+    }
+    let voice = voices[next]
+    next = (next + 1) % voices.count
+    voice.player.stop()
+    voice.speed.rate = Float(pow(2, min(max(semitones, -24), 24) / 12))
+    voice.player.scheduleBuffer(buffer, at: nil, options: .interrupts)
+    voice.player.play()
   }
 }
 
