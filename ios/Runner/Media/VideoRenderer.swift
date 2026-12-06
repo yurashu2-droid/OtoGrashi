@@ -808,14 +808,14 @@ struct VideoRenderer {
     return presentationTimestamp
   }
 
-  private struct IndexedVideoEvent {
+  fileprivate struct IndexedVideoEvent {
     let originalIndex: Int
     let event: VideoEventPayload
   }
 
   /// Precomputed per-render lookup tables so per-frame drawing never re-sorts
   /// or linearly scans all video events on every frame.
-  private struct PreparedRenderData {
+  fileprivate struct PreparedRenderData {
     let sortedEvents: [IndexedVideoEvent]
     let performanceKeys: [String]
     let performanceEventsByKey: [String: [IndexedVideoEvent]]
