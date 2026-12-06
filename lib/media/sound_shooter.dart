@@ -7,6 +7,8 @@ import 'platform_media_gateway.dart';
 /// the toy on the making screen. A sound that cannot play stays silent:
 /// the toy is never worth an error.
 abstract interface class SoundShooter {
+  /// Gets [clip] ready, so its first throw sounds with the hit.
+  Future<void> prepare(ClipAsset clip);
   Future<void> play(ClipAsset clip, int semitones);
   Future<void> stop();
 }
@@ -19,9 +21,15 @@ final class PlatformSoundShooter implements SoundShooter {
   final MethodChannel _channel;
 
   @override
-  Future<void> play(ClipAsset clip, int semitones) async {
+  Future<void> prepare(ClipAsset clip) => _call('soundPrepare', clip, 0);
+
+  @override
+  Future<void> play(ClipAsset clip, int semitones) =>
+      _call('soundPlay', clip, semitones);
+
+  Future<void> _call(String method, ClipAsset clip, int semitones) async {
     try {
-      await _channel.invokeMethod<void>('soundPlay', <String, Object?>{
+      await _channel.invokeMethod<void>(method, <String, Object?>{
         'relativePath': clip.relativePath,
         'key':
             '${clip.id}:${clip.selectionStartUs}:${clip.selectionDurationUs}',

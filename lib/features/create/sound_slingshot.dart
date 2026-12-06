@@ -7,18 +7,21 @@ import 'package:flutter/scheduler.dart';
 import '../../design/tokens.dart';
 import '../../domain/clip_asset.dart';
 
-/// Something to play with while a song is made: pull a collected sound back
-/// like a slingshot and let go. When it hits a note it plays at that note's
-/// pitch and bounces on, so one throw can play a little run. There is no
-/// score and no miss: a sound that hits nothing comes home and plays as it is.
+/// The making screen's row of collected sounds, which hop one after another
+/// over a little equaliser, with [footer] (what is happening, and how far)
+/// below. Left alone it is just that. A touched sound can be pulled back
+/// like a slingshot and let go; when it knocks into another sound, the one
+/// it hits plays, higher the harder it was hit. Everything slides to a stop
+/// and goes back into the row. A tap plays the sound as it is.
 ///
 /// A ticker runs only while something moves, so the screen settles when
-/// nobody plays; the idle hop follows the making screen's own [beat].
+/// nobody plays; the hop and the bars follow the making screen's [beat].
 final class SoundSlingshot extends StatefulWidget {
   const SoundSlingshot({
     required this.clips,
     required this.thumbnails,
     required this.onPlay,
+    required this.footer,
     this.beat = 0,
     super.key,
   });
@@ -28,34 +31,19 @@ final class SoundSlingshot extends StatefulWidget {
 
   /// Plays [clip] moved by [semitones].
   final void Function(ClipAsset clip, int semitones) onPlay;
+  final Widget footer;
 
-  /// Advances with the making screen's tick; the waiting sounds hop to it.
+  /// Advances with the making screen's tick; the row hops and the bars sway to it.
   final int beat;
 
   @override
   State<SoundSlingshot> createState() => _SoundSlingshotState();
 }
 
-const _notes = <(String, int)>[
-  ('ド', 0),
-  ('レ', 2),
-  ('ミ', 4),
-  ('ファ', 5),
-  ('ソ', 7),
-  ('ラ', 9),
-  ('シ', 11),
-  ('ド', 12),
-];
-
-final class _Shot {
-  _Shot(this.position, this.velocity);
-
-  Offset position;
-  Offset velocity;
-  double flown = 0;
-  bool hit = false;
-  Offset? homeFrom;
-  double home = 0;
+final class _Sound {
+  Offset position = Offset.zero;
+  Offset velocity = Offset.zero;
+  double swell = 1;
 }
 
 final class _Spark {
@@ -67,31 +55,53 @@ final class _Spark {
   double life = 1;
 }
 
+final class _Pop {
+  _Pop(this.position, this.text, this.color);
+
+  Offset position;
+  final String text;
+  final Color color;
+  double age = 0;
+}
+
+final class _Pull {
+  _Pull(this.from);
+
+  final Offset from;
+  Offset by = Offset.zero;
+}
+
 class _SoundSlingshotState extends State<SoundSlingshot>
     with SingleTickerProviderStateMixin {
-  static const _soundRadius = 22.0;
-  static const _noteRadius = 17.0;
-  static const _maxPull = 90.0;
+  static const _radius = 22.0;
+  static const _gap = 52.0;
+  static const _bars = 18;
+  static const _maxPull = 110.0;
   static const _launch = 1500.0;
-  static const _gravity = 1500.0;
+  // The row, the bars and the footer, stacked as the making screen always had them.
+  static const _rowBox = 84.0, _space = 30.0, _barBox = 42.0, _footerBox = 50.0;
 
   late final Ticker _ticker = createTicker(_tick);
-  final _pulls = <int, Offset>{};
-  final _shots = <int, _Shot>{};
+  final _sounds = <_Sound>[];
+  final _pulls = <int, _Pull>{};
   final _sparks = <_Spark>[];
-  final _noteHits = List<double>.filled(_notes.length, -1);
-  final _notePops = List<int>.filled(_notes.length, 0);
+  final _pops = <_Pop>[];
   final _taps = <int, int>{};
   final _random = math.Random();
   var _last = Duration.zero;
   var _clock = 0.0;
   var _frozenUntil = 0.0;
   var _shake = 0.0;
-  var _thrown = 0;
+  var _boost = 0.0;
   Size _size = Size.zero;
 
   List<ClipAsset> get _clips => widget.clips.take(6).toList();
   bool get _calm => MediaQuery.disableAnimationsOf(context);
+  double get _top => math.max(
+    0,
+    (_size.height - _rowBox - _space * 2 - _barBox - _footerBox) / 2,
+  );
+  double get _rowY => _top + _rowBox - _radius;
 
   @override
   void dispose() {
@@ -99,24 +109,23 @@ class _SoundSlingshotState extends State<SoundSlingshot>
     super.dispose();
   }
 
-  Offset _anchor(int index) {
+  Offset _home(int index) {
     final count = _clips.length;
-    final gap = math.min(58.0, _size.width / math.max(count, 1));
-    final left = (_size.width - gap * count) / 2;
-    return Offset(left + gap * (index + 0.5), _size.height - _soundRadius - 6);
+    final gap = math.min(_gap, _size.width / math.max(count, 1));
+    return Offset(_size.width / 2 + gap * (index + 0.5 - count / 2), _rowY);
   }
 
-  /// The notes climb from the lower left to the upper right, as a scale does.
-  Offset _note(int index) {
-    final t = index / (_notes.length - 1);
-    return Offset(
-      _size.width * (0.1 + 0.8 * t),
-      _size.height * (0.46 - 0.34 * t),
-    );
+  bool _moving(int index) {
+    final sound = _sounds[index];
+    return _pulls.containsKey(index) ||
+        sound.velocity.distance > 5 ||
+        (sound.position - _home(index)).distance > 1.5;
   }
 
-  Color _noteColor(int index) =>
-      HSVColor.fromAHSV(1, (index * 42.0) % 360, 0.5, 0.92).toColor();
+  bool get _playing =>
+      _pulls.isNotEmpty ||
+      (_ticker.isActive &&
+          List.generate(_sounds.length, _moving).contains(true));
 
   void _wake() {
     if (_ticker.isActive) return;
@@ -125,137 +134,180 @@ class _SoundSlingshotState extends State<SoundSlingshot>
   }
 
   void _tick(Duration elapsed) {
-    final dt = ((elapsed - _last).inMicroseconds / 1e6).clamp(0.0, 1 / 30);
+    // Making a video keeps the phone busy; a slow frame still moves at full speed.
+    final dt = ((elapsed - _last).inMicroseconds / 1e6).clamp(0.0, 1 / 20);
     _last = elapsed;
     _clock += dt;
-    final frozen = _clock < _frozenUntil;
-    final clips = _clips;
-    for (final entry in _shots.entries.toList()) {
-      final index = entry.key, shot = entry.value;
-      if (index >= clips.length) {
-        _shots.remove(index);
-        continue;
-      }
-      if (shot.homeFrom != null) {
-        shot.home += dt / 0.4;
-        if (shot.home >= 1) _shots.remove(index);
-        continue;
-      }
-      if (frozen) continue;
-      _fly(shot, clips[index], dt);
-      // It starts below the field when pulled far, so only a falling sound has left it.
-      final gone =
-          shot.velocity.dy > 0 && shot.position.dy > _size.height + _soundRadius;
-      if (gone || shot.flown > 5) {
-        if (!shot.hit) widget.onPlay(clips[index], 0);
-        shot.homeFrom = Offset(
-          shot.position.dx.clamp(0, _size.width),
-          _size.height + _soundRadius,
-        );
-      }
-    }
+    if (_clock >= _frozenUntil) _move(dt);
     for (final spark in _sparks) {
       spark.position += spark.velocity * dt;
       spark.velocity = spark.velocity * math.pow(0.02, dt).toDouble();
       spark.life -= dt / 0.5;
     }
     _sparks.removeWhere((spark) => spark.life <= 0);
+    for (final pop in _pops) {
+      pop.age += dt;
+      pop.position += Offset(0, -30 * dt);
+    }
+    _pops.removeWhere((pop) => pop.age >= 0.8);
     _shake = math.max(0, _shake - dt * 6);
-    if (_shots.isEmpty && _sparks.isEmpty && _shake == 0) _ticker.stop();
+    _boost = math.max(0, _boost - dt * 2.5);
+    final moving = List.generate(_sounds.length, _moving).contains(true);
+    if (!moving &&
+        _sparks.isEmpty &&
+        _pops.isEmpty &&
+        _shake == 0 &&
+        _boost == 0) {
+      for (final sound in _sounds) {
+        sound
+          ..velocity = Offset.zero
+          ..swell = 1;
+      }
+      _ticker.stop();
+    }
     setState(() {});
   }
 
-  void _fly(_Shot shot, ClipAsset clip, double dt) {
-    shot.flown += dt;
-    shot.velocity += Offset(0, _gravity * dt);
-    shot.position += shot.velocity * dt;
-    var Offset(dx: x, dy: y) = shot.position;
-    var Offset(dx: vx, dy: vy) = shot.velocity;
-    if (x < _soundRadius && vx < 0 || x > _size.width - _soundRadius && vx > 0) {
-      vx = -vx * 0.7;
-      x = x.clamp(_soundRadius, _size.width - _soundRadius);
-    }
-    if (y < _soundRadius && vy < 0) {
-      vy = -vy * 0.7;
-      y = _soundRadius;
-    }
-    shot.position = Offset(x, y);
-    shot.velocity = Offset(vx, vy);
-    for (var note = 0; note < _notes.length; note++) {
-      final centre = _note(note);
-      final apart = shot.position - centre;
-      final reach = _soundRadius + _noteRadius;
-      if (apart.distance >= reach || _clock - _noteHits[note] < 0.2) continue;
-      _noteHits[note] = _clock;
-      _notePops[note]++;
-      shot.hit = true;
-      widget.onPlay(clip, _notes[note].$2);
-      final normal = apart.distance == 0
-          ? const Offset(0, -1)
-          : apart / apart.distance;
-      final along = shot.velocity.dx * normal.dx + shot.velocity.dy * normal.dy;
-      if (along < 0) {
-        shot.velocity = (shot.velocity - normal * (2 * along)) * 0.78;
+  void _move(double dt) {
+    final friction = math.exp(-1.7 * dt);
+    for (var index = 0; index < _sounds.length; index++) {
+      final sound = _sounds[index];
+      if (_pulls.containsKey(index)) continue;
+      sound.position += sound.velocity * dt;
+      sound.velocity = sound.velocity * friction;
+      var Offset(dx: x, dy: y) = sound.position;
+      var Offset(dx: vx, dy: vy) = sound.velocity;
+      final right = math.max(_radius, _size.width - _radius);
+      final bottom = math.max(_radius, _size.height - _radius);
+      if (x < _radius && vx < 0 || x > right && vx > 0) {
+        vx = -vx * 0.8;
+        x = x.clamp(_radius, right);
       }
-      shot.position = centre + normal * (reach + 1);
-      // A beat of stillness sells the hit; the shake and sparks follow it.
-      _frozenUntil = _clock + 0.06;
-      if (!_calm) {
-        _shake = 1;
-        for (var n = 0; n < 10; n++) {
-          final angle = n / 10 * math.pi * 2 + _random.nextDouble() * 0.5;
-          final speed = 160 + _random.nextDouble() * 140;
-          _sparks.add(
-            _Spark(
-              centre,
-              Offset(math.cos(angle), math.sin(angle)) * speed,
-              _noteColor(note),
-            ),
-          );
+      if (y < _radius && vy < 0 || y > bottom && vy > 0) {
+        vy = -vy * 0.8;
+        y = y.clamp(_radius, bottom);
+      }
+      sound.position = Offset(x, y);
+      sound.velocity = Offset(vx, vy);
+      // Slow enough: back into its place in the row.
+      if (sound.velocity.distance < 60) {
+        final pull = math.min(1.0, dt * 5);
+        sound.position += (_home(index) - sound.position) * pull;
+        sound.velocity = sound.velocity * 0.9;
+        if ((sound.position - _home(index)).distance < 1.5) {
+          sound.position = _home(index);
         }
+      }
+      sound.swell += (1 - sound.swell) * math.min(1.0, dt * 10);
+    }
+    final clips = _clips;
+    for (var a = 0; a < _sounds.length; a++) {
+      for (var b = a + 1; b < _sounds.length; b++) {
+        if (_pulls.containsKey(a) || _pulls.containsKey(b)) continue;
+        _collide(a, b, clips);
       }
     }
   }
 
-  void _pull(int index, Offset delta) {
-    final pulled = (_pulls[index] ?? Offset.zero) + delta;
-    setState(
-      () => _pulls[index] = pulled.distance > _maxPull
-          ? pulled / pulled.distance * _maxPull
-          : pulled,
+  void _collide(int a, int b, List<ClipAsset> clips) {
+    final p = _sounds[a], q = _sounds[b];
+    final apart = q.position - p.position;
+    final distance = apart.distance;
+    if (distance >= _radius * 2 || distance == 0) return;
+    final normal = apart / distance;
+    final overlap = (_radius * 2 - distance) / 2;
+    p.position -= normal * overlap;
+    q.position += normal * overlap;
+    final closing =
+        (p.velocity.dx - q.velocity.dx) * normal.dx +
+        (p.velocity.dy - q.velocity.dy) * normal.dy;
+    if (closing <= 0) return;
+    final impulse = normal * (closing * 0.95);
+    p.velocity -= impulse;
+    q.velocity += impulse;
+    if (closing < 50) return;
+    // The one sent moving faster is the one that was hit.
+    final struck = q.velocity.distance >= p.velocity.distance ? b : a;
+    final semitones = ((closing - 260) / 85).round().clamp(-5, 12);
+    _hit(struck, clips[struck], semitones);
+    if (closing > 500) {
+      // A beat of stillness sells a hard hit; the shake follows it.
+      _frozenUntil = _clock + 0.05;
+      if (!_calm) _shake = 1;
+    }
+  }
+
+  void _hit(int index, ClipAsset clip, int semitones) {
+    final sound = _sounds[index];
+    final color = AppTokens.soundColor(index);
+    widget.onPlay(clip, semitones);
+    sound.swell = 1.35;
+    _boost = math.min(1.4, _boost + 0.4 + semitones / 20);
+    _pops.add(
+      _Pop(
+        sound.position - const Offset(0, _radius + 10),
+        semitones > 0 ? '+$semitones' : '$semitones',
+        color,
+      ),
     );
+    if (_calm) return;
+    for (var n = 0; n < 9; n++) {
+      final angle = n / 9 * math.pi * 2 + _random.nextDouble() * 0.4;
+      final speed = 120 + _random.nextDouble() * 120;
+      _sparks.add(
+        _Spark(
+          sound.position,
+          Offset(math.cos(angle), math.sin(angle)) * speed,
+          color,
+        ),
+      );
+    }
+  }
+
+  void _grab(int index) {
+    _sounds[index].velocity = Offset.zero;
+    setState(() => _pulls[index] = _Pull(_sounds[index].position));
+  }
+
+  void _drag(int index, Offset delta) {
+    final pull = _pulls[index];
+    if (pull == null) return;
+    var by = pull.by + delta;
+    if (by.distance > _maxPull) by = by / by.distance * _maxPull;
+    setState(() => pull.by = by);
   }
 
   void _release(int index) {
     final pull = _pulls.remove(index);
-    if (pull == null || pull.distance < 14) {
-      setState(() {});
-      return;
+    if (pull == null) return;
+    _sounds[index].position = pull.from + pull.by;
+    if (pull.by.distance >= 14) {
+      _sounds[index].velocity = -pull.by * (_launch / _maxPull);
     }
-    _thrown++;
-    _shots[index] = _Shot(_anchor(index) + pull, -pull * (_launch / _maxPull));
     _wake();
+    setState(() {});
   }
 
   void _tap(int index) {
-    if (_shots.containsKey(index)) return;
+    if (_ticker.isActive && _moving(index)) return;
     widget.onPlay(_clips[index], 0);
     setState(() => _taps[index] = (_taps[index] ?? 0) + 1);
   }
 
-  /// Where the sound would go if let go now: a few dots of its first flight.
-  List<Offset> _aim() {
-    final dots = <Offset>[];
-    for (final MapEntry(key: index, value: pull) in _pulls.entries) {
-      if (pull.distance < 14) continue;
-      final start = _anchor(index) + pull;
-      final velocity = -pull * (_launch / _maxPull);
-      for (var n = 1; n <= 8; n++) {
-        final t = n * 0.045;
-        dots.add(start + velocity * t + Offset(0, _gravity * t * t / 2));
-      }
-    }
-    return dots;
+  /// Where the pulled sound would go if let go now.
+  List<Offset> _aim() => [
+    for (final pull in _pulls.values)
+      if (pull.by.distance >= 14)
+        for (var n = 1; n <= 9; n++) pull.from + pull.by - pull.by * (n * 0.45),
+  ];
+
+  double _barHeight(int index) {
+    if (_calm) return 20;
+    final beat = widget.beat;
+    final sway =
+        math.sin(beat * 0.9 + index * 1.7) * math.cos(beat * 0.37 + index);
+    final jump = 1 + _boost * (0.6 + 0.4 * math.sin(index * 2.1 + _clock * 11));
+    return math.min(_barBox, (10 + 30 * sway.abs()) * jump);
   }
 
   @override
@@ -265,64 +317,107 @@ class _SoundSlingshotState extends State<SoundSlingshot>
     return LayoutBuilder(
       builder: (context, constraints) {
         _size = constraints.biggest;
+        while (_sounds.length < clips.length) {
+          _sounds.add(_Sound());
+        }
+        if (_sounds.length > clips.length) _sounds.length = clips.length;
+        final playing = _playing;
+        if (!_ticker.isActive && _pulls.isEmpty) {
+          for (var index = 0; index < _sounds.length; index++) {
+            _sounds[index].position = _home(index);
+          }
+        }
+        final hopping = clips.isEmpty || calm || playing
+            ? -1
+            : widget.beat % (clips.length + 2);
         final shake = calm || _shake == 0
             ? Offset.zero
             : Offset(
                 math.sin(_clock * 90) * 3 * _shake,
                 math.cos(_clock * 70) * 2 * _shake,
               );
-        final hopping = clips.isEmpty || calm
-            ? -1
-            : widget.beat % (clips.length + 2);
+        final barsTop = _top + _rowBox + _space;
         return Transform.translate(
           offset: shake,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                top: barsTop,
+                height: _barBox,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (var i = 0; i < _bars; i++)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: AnimatedContainer(
+                          duration: Duration(
+                            milliseconds: _ticker.isActive ? 60 : 240,
+                          ),
+                          curve: Curves.easeInOut,
+                          width: 4,
+                          height: _barHeight(i),
+                          decoration: BoxDecoration(
+                            color: AppTokens.soundColor(
+                              clips.isEmpty ? 0 : i % clips.length,
+                            ),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                top: barsTop + _barBox + _space,
+                child: widget.footer,
+              ),
               Positioned.fill(
-                child: CustomPaint(
-                  painter: _SlingPainter(
-                    bands: [
-                      for (final MapEntry(key: index, value: pull)
-                          in _pulls.entries)
-                        if (index < clips.length)
-                          (_anchor(index), _anchor(index) + pull),
-                    ],
-                    aim: _aim(),
-                    sparks: _sparks,
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _SlingPainter(
+                      bands: [
+                        for (final pull in _pulls.values)
+                          if (pull.by.distance >= 14)
+                            (pull.from, pull.from + pull.by),
+                      ],
+                      aim: _aim(),
+                      homes: playing
+                          ? [for (var i = 0; i < clips.length; i++) _home(i)]
+                          : const [],
+                      sparks: _sparks,
+                    ),
                   ),
                 ),
               ),
-              for (var note = 0; note < _notes.length; note++)
+              for (var index = 0; index < clips.length; index++)
+                _sound(index, clips[index], index == hopping),
+              for (final pop in _pops)
                 Positioned(
-                  left: _note(note).dx - _noteRadius,
-                  top: _note(note).dy - _noteRadius,
-                  child: _NoteBubble(
-                    label: _notes[note].$1,
-                    color: _noteColor(note),
-                    pops: _notePops[note],
-                    size: _noteRadius * 2,
-                  ),
-                ),
-              if (_thrown == 0 && clips.isNotEmpty)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top: _size.height * 0.56,
-                  child: const IgnorePointer(
-                    child: Text(
-                      '音を下に引っぱって、はなしてみよう',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppTokens.mutedInk,
+                  left: pop.position.dx - 30,
+                  top: pop.position.dy - 12,
+                  width: 60,
+                  child: IgnorePointer(
+                    child: Opacity(
+                      opacity: (1 - pop.age / 0.8).clamp(0.0, 1.0),
+                      child: Text(
+                        pop.text,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: pop.color,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              for (var index = 0; index < clips.length; index++)
-                _sound(index, clips[index], index == hopping),
             ],
           ),
         );
@@ -331,67 +426,60 @@ class _SoundSlingshotState extends State<SoundSlingshot>
   }
 
   Widget _sound(int index, ClipAsset clip, bool hop) {
-    final anchor = _anchor(index);
-    final shot = _shots[index];
+    final sound = _sounds[index];
     final pull = _pulls[index];
-    var position = anchor;
-    var stretch = 0.0;
-    var angle = 0.0;
-    if (shot != null && shot.homeFrom != null) {
-      position = Offset.lerp(
-        shot.homeFrom,
-        anchor,
-        Curves.easeOutBack.transform(shot.home.clamp(0.0, 1.0)),
-      )!;
-    } else if (shot != null) {
-      position = shot.position;
-      stretch = (shot.velocity.distance / _launch).clamp(0.0, 1.0) * 0.28;
-      angle = math.atan2(shot.velocity.dy, shot.velocity.dx);
-    } else if (pull != null) {
-      position = anchor + pull;
-      stretch = pull.distance / _maxPull * 0.22;
-      angle = math.atan2(pull.dy, pull.dx);
-    }
+    final position = pull == null ? sound.position : pull.from + pull.by;
+    final motion = pull == null ? sound.velocity : pull.by * 12;
     // Stretched along the way it moves and thinned across it, so it keeps its size.
+    final stretch = (motion.distance / _launch).clamp(0.0, 1.0) * 0.25;
+    final angle = math.atan2(motion.dy, motion.dx);
     final matrix = Matrix4.rotationZ(angle)
-      ..scaleByDouble(1 + stretch, 1 - stretch * 0.6, 1, 1)
+      ..scaleByDouble(
+        (1 + stretch) * sound.swell,
+        (1 - stretch * 0.6) * sound.swell,
+        1,
+        1,
+      )
       ..rotateZ(-angle);
-    final resting = shot == null && pull == null;
+    final taps = _taps[index] ?? 0;
     return Positioned(
-      left: position.dx - _soundRadius,
-      top: position.dy - _soundRadius,
+      left: position.dx - _radius,
+      top: position.dy - _radius,
       child: Semantics(
         button: true,
         excludeSemantics: true,
         label: '${clip.label}を鳴らす',
+        onTap: () => _tap(index),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => _tap(index),
-          onPanStart: shot != null ? null : (_) => _pull(index, Offset.zero),
-          onPanUpdate: shot != null
-              ? null
-              : (details) => _pull(index, details.delta),
-          onPanEnd: shot != null ? null : (_) => _release(index),
-          onPanCancel: () => setState(() => _pulls.remove(index)),
+          onPanStart: (_) => _grab(index),
+          onPanUpdate: (details) => _drag(index, details.delta),
+          onPanEnd: (_) => _release(index),
+          onPanCancel: () => _release(index),
           child: AnimatedSlide(
-            offset: resting && hop ? const Offset(0, -0.3) : Offset.zero,
+            // a hop up out of the row, and a bounce back into it
+            offset: hop ? const Offset(0, -0.45) : Offset.zero,
             duration: const Duration(milliseconds: 220),
             curve: hop ? Curves.easeOut : Curves.bounceOut,
-            child: TweenAnimationBuilder<double>(
-              key: ValueKey(_taps[index] ?? 0),
-              tween: Tween(begin: (_taps[index] ?? 0) == 0 ? 1 : 1.3, end: 1),
-              duration: const Duration(milliseconds: 420),
-              curve: Curves.elasticOut,
-              builder: (context, scale, child) =>
-                  Transform.scale(scale: scale, child: child),
-              child: Transform(
-                alignment: Alignment.center,
-                transform: matrix,
-                child: _SoundChip(
-                  image: widget.thumbnails[clip.id],
-                  color: AppTokens.soundColor(index),
-                  number: index + 1,
-                  size: _soundRadius * 2,
+            child: AnimatedScale(
+              scale: hop ? 1.08 : 1,
+              duration: const Duration(milliseconds: 220),
+              child: TweenAnimationBuilder<double>(
+                key: ValueKey(taps),
+                tween: Tween(begin: taps == 0 ? 1 : 1.3, end: 1),
+                duration: const Duration(milliseconds: 420),
+                curve: Curves.elasticOut,
+                builder: (context, scale, child) =>
+                    Transform.scale(scale: scale, child: child),
+                child: Transform(
+                  alignment: Alignment.center,
+                  transform: matrix,
+                  child: _SoundChip(
+                    image: widget.thumbnails[clip.id],
+                    color: AppTokens.soundColor(index),
+                    number: index + 1,
+                  ),
                 ),
               ),
             ),
@@ -402,65 +490,20 @@ class _SoundSlingshotState extends State<SoundSlingshot>
   }
 }
 
-final class _NoteBubble extends StatelessWidget {
-  const _NoteBubble({
-    required this.label,
-    required this.color,
-    required this.pops,
-    required this.size,
-  });
-
-  final String label;
-  final Color color;
-  final int pops;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    // Hit: swells at once, then wobbles back past its size and settles.
-    key: ValueKey(pops),
-    tween: Tween(begin: pops == 0 ? 1 : 1.55, end: 1),
-    duration: const Duration(milliseconds: 520),
-    curve: Curves.elasticOut,
-    builder: (context, scale, child) =>
-        Transform.scale(scale: scale, child: child),
-    child: Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: color,
-        shape: BoxShape.circle,
-        border: Border.all(color: AppTokens.tile, width: 2),
-      ),
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 11,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-    ),
-  );
-}
-
 final class _SoundChip extends StatelessWidget {
   const _SoundChip({
     required this.image,
     required this.color,
     required this.number,
-    required this.size,
   });
 
   final Uint8List? image;
   final Color color;
   final int number;
-  final double size;
 
   @override
   Widget build(BuildContext context) => SizedBox.square(
-    dimension: size,
+    dimension: 44,
     child: Stack(
       clipBehavior: Clip.none,
       children: [
@@ -509,27 +552,41 @@ final class _SlingPainter extends CustomPainter {
   _SlingPainter({
     required this.bands,
     required this.aim,
+    required this.homes,
     required List<_Spark> sparks,
   }) : _sparks = [
-        for (final spark in sparks)
-          (spark.position, spark.color, spark.life.clamp(0.0, 1.0)),
-      ];
+         for (final spark in sparks)
+           (spark.position, spark.color, spark.life.clamp(0.0, 1.0)),
+       ];
 
   final List<(Offset, Offset)> bands;
   final List<Offset> aim;
+
+  /// The row's empty places while its sounds are away.
+  final List<Offset> homes;
   final List<(Offset, Color, double)> _sparks;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final place = Paint()..color = AppTokens.ink.withValues(alpha: 0.05);
+    for (final home in homes) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: home, width: 44, height: 44),
+          const Radius.circular(12),
+        ),
+        place,
+      );
+    }
     final band = Paint()
       ..color = AppTokens.ink.withValues(alpha: 0.55)
       ..strokeWidth = 3
       ..strokeCap = StrokeCap.round;
-    for (final (anchor, held) in bands) {
-      canvas.drawLine(anchor + const Offset(-18, 0), held, band);
-      canvas.drawLine(anchor + const Offset(18, 0), held, band);
+    for (final (from, held) in bands) {
+      canvas.drawLine(from + const Offset(-16, 0), held, band);
+      canvas.drawLine(from + const Offset(16, 0), held, band);
     }
-    final dot = Paint()..color = AppTokens.ink.withValues(alpha: 0.25);
+    final dot = Paint()..color = AppTokens.ink.withValues(alpha: 0.28);
     for (final point in aim) {
       canvas.drawCircle(point, 2.5, dot);
     }

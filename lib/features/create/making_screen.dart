@@ -9,8 +9,9 @@ import '../../media/sound_shooter.dart';
 import 'sound_slingshot.dart';
 
 /// Shown while the first preview of a song renders: the collected sounds
-/// hop one after another and can be thrown at notes to play them
-/// ([SoundSlingshot]), and a line of text says what is happening.
+/// hop one after another, their colours bounce as a little equaliser, and a
+/// line of text says what is happening. A touched sound can be thrown into
+/// the others to play them ([SoundSlingshot]).
 ///
 /// Driven by a periodic timer plus implicit animations (not a repeating
 /// controller), so tests can still settle while a render is pending; the
@@ -48,6 +49,14 @@ class _MakingScreenState extends State<MakingScreen> {
 
   Timer? _timer;
   var _step = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final clip in widget.clips.take(6)) {
+      unawaited(widget.sounds?.prepare(clip));
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -120,64 +129,62 @@ class _MakingScreenState extends State<MakingScreen> {
               const SizedBox(height: 18),
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.fromLTRB(12, 16, 12, 24),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: AppTokens.tile,
                     borderRadius: BorderRadius.circular(AppTokens.tileRadius),
                   ),
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: SoundSlingshot(
-                          clips: widget.clips,
-                          thumbnails: widget.thumbnails,
-                          beat: _step,
-                          onPlay: (clip, semitones) =>
-                              unawaited(widget.sounds?.play(clip, semitones)),
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      SizedBox(
-                        height: 26,
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 320),
-                          transitionBuilder: (child, animation) =>
-                              FadeTransition(
-                                opacity: animation,
-                                child: SlideTransition(
-                                  position: Tween(
-                                    begin: const Offset(0, 0.6),
-                                    end: Offset.zero,
-                                  ).animate(animation),
-                                  child: child,
+                  child: SoundSlingshot(
+                    clips: widget.clips,
+                    thumbnails: widget.thumbnails,
+                    beat: _step,
+                    onPlay: (clip, semitones) =>
+                        unawaited(widget.sounds?.play(clip, semitones)),
+                    footer: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          height: 26,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 320),
+                            transitionBuilder: (child, animation) =>
+                                FadeTransition(
+                                  opacity: animation,
+                                  child: SlideTransition(
+                                    position: Tween(
+                                      begin: const Offset(0, 0.6),
+                                      end: Offset.zero,
+                                    ).animate(animation),
+                                    child: child,
+                                  ),
                                 ),
+                            child: Text(
+                              line,
+                              key: ValueKey(line),
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1,
+                                color: AppTokens.ink,
                               ),
-                          child: Text(
-                            line,
-                            key: ValueKey(line),
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1,
-                              color: AppTokens.ink,
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 18),
-                      SizedBox(
-                        width: 200,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(6),
-                          child: LinearProgressIndicator(
-                            value: _progress,
-                            minHeight: 6,
-                            color: AppTokens.ink,
-                            backgroundColor: AppTokens.hairline,
+                        const SizedBox(height: 18),
+                        SizedBox(
+                          width: 200,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: LinearProgressIndicator(
+                              value: _progress,
+                              minHeight: 6,
+                              color: AppTokens.ink,
+                              backgroundColor: AppTokens.hairline,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

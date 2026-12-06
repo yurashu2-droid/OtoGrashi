@@ -242,7 +242,7 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
           succeed(result, value: try AudioWaveformSampler().sample(url: url))
         } catch { fail(result, error: error) }
       }
-    case "soundPlay":
+    case "soundPlay", "soundPrepare":
       guard let arguments = call.arguments as? [String: Any],
         let relativePath = arguments["relativePath"] as? String,
         let key = arguments["key"] as? String,
@@ -256,6 +256,11 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
       }
       do {
         let url = try store.resolve(relativePath: relativePath)
+        if call.method == "soundPrepare" {
+          shooter.prepare(url: url, key: key, startUs: startUs, durationUs: durationUs)
+          succeed(result, value: nil)
+          return
+        }
         shooter.play(url: url, key: key, startUs: startUs, durationUs: durationUs, semitones: semitones) { [self] error in
           if let error { fail(result, error: error) } else { succeed(result, value: nil) }
         }
@@ -666,6 +671,8 @@ final class SoundShooter {
   private let queue = DispatchQueue(label: "dev.otogurashi.sound-shooter", qos: .userInitiated)
   private var voices: [(player: AVAudioPlayerNode, speed: AVAudioUnitVarispeed)] = []
   private var next = 0
+  // Bumped by stop(), so a sound still decoding when the screen goes stays silent.
+  private var generation = 0
   private var cache: [String: AVAudioPCMBuffer] = [:]
   private var observer: NSObjectProtocol?
 
@@ -684,12 +691,14 @@ final class SoundShooter {
     url: URL, key: String, startUs: Int64, durationUs: Int64, semitones: Double,
     completion: @escaping (Error?) -> Void
   ) {
+    let asked = generation
     queue.async { [self] in
       do {
-        let buffer = try buffer(url: url, key: key, startUs: startUs, durationUs: durationUs)
+        let decoded = try buffer(url: url, key: key, startUs: startUs, durationUs: durationUs)
         DispatchQueue.main.async {
+          guard asked == self.generation else { completion(nil); return }
           do {
-            try self.start(buffer, semitones: semitones)
+            try self.start(decoded, semitones: semitones)
             completion(nil)
           } catch { completion(error) }
         }
@@ -697,7 +706,14 @@ final class SoundShooter {
     }
   }
 
+  func prepare(url: URL, key: String, startUs: Int64, durationUs: Int64) {
+    queue.async { [self] in
+      _ = try? buffer(url: url, key: key, startUs: startUs, durationUs: durationUs)
+    }
+  }
+
   func stop() {
+    generation += 1
     for voice in voices { voice.player.stop() }
     engine.stop()
   }
