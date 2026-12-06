@@ -291,9 +291,12 @@ struct VideoRenderer {
     guard requiredIds.allSatisfy({ assets[$0] != nil }) else {
       throw VideoRenderError.missingAsset
     }
+    let renderStartNs = DispatchTime.now().uptimeNanoseconds
     let audioURL = outputURL.deletingPathExtension().appendingPathExtension("caf")
     defer { try? FileManager.default.removeItem(at: audioURL) }
-    let audioReport = try await audioRenderer.render(
+    let dimensions = request.quality.dimensions
+    // Run audio rendering and video source provider setup concurrently.
+    async let audioReportTask = audioRenderer.render(
       arrangement: request.arrangement,
       assets: assets,
       outputURL: audioURL,
@@ -302,17 +305,7 @@ struct VideoRenderer {
         progress?("audio", 0.48 * Double(index) / Double(max(1, total)))
       }
     )
-    videoRenderDiagnostic("VIDEO_STAGE audio_complete")
-    try checkCancellation(cancellation)
-    let waveformPeaks: [CGFloat]
-    if request.video.layout == .buildUp || request.arrangement.performanceMode != "natural" {
-      waveformPeaks = (try? Self.waveformPeaks(from: audioURL)) ?? []
-    } else {
-      waveformPeaks = []
-    }
-
-    let dimensions = request.quality.dimensions
-    let providers = try await makeProviders(
+    async let providersTask = makeProviders(
       assets: assets,
       requiredIds: requiredIds,
       videoEvents: request.arrangement.videoEvents,
@@ -321,7 +314,17 @@ struct VideoRenderer {
       maximumSize: CGSize(width: dimensions.width, height: dimensions.height),
       cancellation: cancellation
     )
-    videoRenderDiagnostic("VIDEO_STAGE providers_ready count=\(providers.count)")
+    let (audioReport, providers) = try await (audioReportTask, providersTask)
+    let prepElapsedMs = (DispatchTime.now().uptimeNanoseconds &- renderStartNs) / 1_000_000
+    videoRenderDiagnostic("VIDEO_STAGE audio_and_providers_complete count=\(providers.count) elapsed_ms=\(prepElapsedMs)")
+    try checkCancellation(cancellation)
+    let waveformPeaks: [CGFloat]
+    if request.video.layout == .buildUp || request.arrangement.performanceMode != "natural" {
+      waveformPeaks = (try? Self.waveformPeaks(from: audioURL)) ?? []
+    } else {
+      waveformPeaks = []
+    }
+    let prepared = PreparedRenderData(request: request)
     progress?("video", 0.5)
     let mad = request.arrangement.performanceMode == "mad"
       ? MadDirector(request: request, peaks: audioReport.eventPeaks, context: context) : nil
@@ -452,6 +455,7 @@ struct VideoRenderer {
             try await drawFrame(
               frame,
               request: request,
+              prepared: prepared,
               providers: providers,
               waveformPeaks: waveformPeaks,
               eventPeaks: audioReport.eventPeaks,
@@ -503,7 +507,7 @@ struct VideoRenderer {
       watchdogTask.cancel()
       _ = await watchdogTask.value
       videoRenderDiagnostic(
-        "VIDEO_STAGE finish_writing end \(writerDiagnosticState(writer, videoInput: videoInput, audioInput: audioInput))"
+        "VIDEO_STAGE finish_writing end total_elapsed_ms=\((DispatchTime.now().uptimeNanoseconds &- renderStartNs) / 1_000_000) \(writerDiagnosticState(writer, videoInput: videoInput, audioInput: audioInput))"
       )
       guard writer.status == .completed else { throw VideoRenderError.writerFailed }
       try checkCancellation(cancellation)
@@ -570,38 +574,50 @@ struct VideoRenderer {
     -> [String: SourceProvider]
   {
     let sourceRanges = Self.sourceRangesByAsset(videoEvents: videoEvents)
-    var result: [String: SourceProvider] = [:]
-    for id in requiredIds {
-      guard let url = assets[id] else { throw VideoRenderError.missingAsset }
-      let asset = AVURLAsset(url: url)
-      let duration = try await asset.load(.duration)
-      guard duration.isNumeric, duration > .zero else {
-        throw VideoRenderError.sourceReadFailed
+    return try await withThrowingTaskGroup(of: (String, SourceProvider).self) { group in
+      for id in requiredIds {
+        guard let url = assets[id] else { throw VideoRenderError.missingAsset }
+        let ranges = sourceRanges[id] ?? []
+        group.addTask {
+          let asset = AVURLAsset(url: url)
+          let duration = try await asset.load(.duration)
+          guard duration.isNumeric, duration > .zero else {
+            throw VideoRenderError.sourceReadFailed
+          }
+          let generator = AVAssetImageGenerator(asset: asset)
+          generator.appliesPreferredTrackTransform = true
+          generator.maximumSize = maximumSize
+          generator.dynamicRangePolicy = .forceSDR
+          let halfFrame = CMTime(value: 1, timescale: 60)
+          generator.requestedTimeToleranceBefore = halfFrame
+          generator.requestedTimeToleranceAfter = halfFrame
+          guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw VideoRenderError.sourceReadFailed
+          }
+          let timestamps = try Self.scanSourceTimestamps(
+            asset: asset,
+            track: track,
+            timeRanges: ranges,
+            cancellation: cancellation
+          )
+          return (
+            id,
+            SourceProvider(
+              generator: generator,
+              duration: duration,
+              timestamps: timestamps,
+              sourceRanges: ranges
+            )
+          )
+        }
       }
-      let generator = AVAssetImageGenerator(asset: asset)
-      generator.appliesPreferredTrackTransform = true
-      generator.maximumSize = maximumSize
-      generator.dynamicRangePolicy = .forceSDR
-      let halfFrame = CMTime(value: 1, timescale: 60)
-      generator.requestedTimeToleranceBefore = halfFrame
-      generator.requestedTimeToleranceAfter = halfFrame
-      guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-        throw VideoRenderError.sourceReadFailed
+      var result: [String: SourceProvider] = [:]
+      result.reserveCapacity(requiredIds.count)
+      for try await (id, provider) in group {
+        result[id] = provider
       }
-      let timestamps = try sourceTimestamps(
-        asset: asset,
-        track: track,
-        timeRanges: sourceRanges[id] ?? [],
-        cancellation: cancellation
-      )
-      result[id] = SourceProvider(
-        generator: generator,
-        duration: duration,
-        timestamps: timestamps,
-        sourceRanges: sourceRanges[id] ?? []
-      )
+      return result
     }
-    return result
   }
 
   static func sourceRangesByAsset(
@@ -655,6 +671,20 @@ struct VideoRenderer {
     timeRanges: [CMTimeRange] = [],
     cancellation: CancellationToken? = nil
   ) throws -> [CMTime] {
+    try Self.scanSourceTimestamps(
+      asset: asset,
+      track: track,
+      timeRanges: timeRanges,
+      cancellation: cancellation
+    )
+  }
+
+  private static func scanSourceTimestamps(
+    asset: AVAsset,
+    track: AVAssetTrack,
+    timeRanges: [CMTimeRange] = [],
+    cancellation: CancellationToken? = nil
+  ) throws -> [CMTime] {
     var timestamps: [CMTime] = []
     var scannedSamples = 0
     let ranges = timeRanges.isEmpty ? [nil] : timeRanges.map(Optional.some)
@@ -679,7 +709,9 @@ struct VideoRenderer {
         throw VideoRenderError.sourceReadFailed
       }
       while let sample = output.copyNextSampleBuffer() {
-        if let cancellation { try checkCancellation(cancellation) }
+        if let cancellation, cancellation.isCancelled || Task.isCancelled {
+          throw VideoRenderError.cancelled
+        }
         scannedSamples += 1
         guard scannedSamples <= 2_100 else {
           videoRenderDiagnostic(
@@ -776,9 +808,59 @@ struct VideoRenderer {
     return presentationTimestamp
   }
 
+  private struct IndexedVideoEvent {
+    let originalIndex: Int
+    let event: VideoEventPayload
+  }
+
+  /// Precomputed per-render lookup tables so per-frame drawing never re-sorts
+  /// or linearly scans all video events on every frame.
+  private struct PreparedRenderData {
+    let sortedEvents: [IndexedVideoEvent]
+    let performanceKeys: [String]
+    let performanceEventsByKey: [String: [IndexedVideoEvent]]
+    let windowKeys: [String]
+    let windowEventsByKey: [String: [IndexedVideoEvent]]
+    let cropsByAssetId: [String: NormalizedCropPayload]
+
+    init(request: VideoRenderRequestPayload) {
+      let sorted = request.arrangement.videoEvents.enumerated().sorted {
+        $0.element.destinationStartSample == $1.element.destinationStartSample
+          ? $0.offset < $1.offset
+          : $0.element.destinationStartSample < $1.element.destinationStartSample
+      }.map { IndexedVideoEvent(originalIndex: $0.offset, event: $0.element) }
+      sortedEvents = sorted
+
+      var perfKeys: [String] = []
+      var perfMap: [String: [IndexedVideoEvent]] = [:]
+      var winKeys: [String] = []
+      var winMap: [String: [IndexedVideoEvent]] = [:]
+      for item in sorted {
+        let pKey = "\(item.event.assetId)#\(item.event.partIndex ?? 0)"
+        if perfMap[pKey] == nil { perfKeys.append(pKey) }
+        perfMap[pKey, default: []].append(item)
+
+        let aKey = item.event.assetId
+        if winMap[aKey] == nil { winKeys.append(aKey) }
+        winMap[aKey, default: []].append(item)
+      }
+      performanceKeys = perfKeys
+      performanceEventsByKey = perfMap
+      windowKeys = Array(winKeys.prefix(6))
+      windowEventsByKey = winMap
+
+      var crops: [String: NormalizedCropPayload] = [:]
+      for clipCrop in request.video.clipCrops {
+        crops[clipCrop.assetId] = clipCrop.crop
+      }
+      cropsByAssetId = crops
+    }
+  }
+
   private func drawFrame(
     _ frame: Int,
     request: VideoRenderRequestPayload,
+    prepared: PreparedRenderData,
     providers: [String: SourceProvider],
     waveformPeaks: [CGFloat],
     eventPeaks: [[Float]],
@@ -790,8 +872,8 @@ struct VideoRenderer {
   ) async throws {
     let sample = frame * 1_600
     if request.arrangement.performanceMode == "window", let windowFrames {
-      try await drawWindowFrame(frame, request: request, providers: providers, eventPeaks: eventPeaks,
-        renderer: windowFrames, into: buffer, width: width, height: height)
+      try await drawWindowFrame(frame, request: request, prepared: prepared, providers: providers,
+        eventPeaks: eventPeaks, renderer: windowFrames, into: buffer, width: width, height: height)
       return
     }
     if request.arrangement.performanceMode == "collect" {
@@ -800,7 +882,7 @@ struct VideoRenderer {
       return
     }
     if request.arrangement.performanceMode != "natural" {
-      try await drawPerformanceFrame(frame, request: request, providers: providers,
+      try await drawPerformanceFrame(frame, request: request, prepared: prepared, providers: providers,
         waveformPeaks: waveformPeaks, eventPeaks: eventPeaks, into: buffer, width: width, height: height)
       return
     }
@@ -958,26 +1040,24 @@ struct VideoRenderer {
   }
 
   private func drawPerformanceFrame(_ frame: Int, request: VideoRenderRequestPayload,
+    prepared: PreparedRenderData,
     providers: [String: SourceProvider], waveformPeaks: [CGFloat], eventPeaks: [[Float]], into buffer: CVPixelBuffer,
     width: Int, height: Int) async throws {
     let sample = frame * 1600
     let mode = request.arrangement.performanceMode
     let w = CGFloat(width), h = CGFloat(height)
     let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-    let sorted = request.arrangement.videoEvents.enumerated().sorted {
-      $0.element.destinationStartSample == $1.element.destinationStartSample
-        ? $0.offset < $1.offset
-        : $0.element.destinationStartSample < $1.element.destinationStartSample
-    }.map(\.element)
     func key(_ e: VideoEventPayload) -> String { "\(e.assetId)#\(e.partIndex ?? 0)" }
-    var keys: [String] = []
-    for event in sorted where !keys.contains(key(event)) { keys.append(key(event)) }
-    let active = sorted.filter { sample >= $0.destinationStartSample && sample < $0.destinationStartSample + $0.durationSamples }
-    let activeKeys = Set(active.map(key))
+    var keys = prepared.performanceKeys
+    let active = prepared.sortedEvents.filter {
+      sample >= $0.event.destinationStartSample && sample < $0.event.destinationStartSample + $0.event.durationSamples
+    }
+    var activeByKey: [String: [IndexedVideoEvent]] = [:]
+    for item in active { activeByKey[key(item.event), default: []].append(item) }
     // Protect audible cards when a large bank needs pagination.
     if keys.count > 18 {
-      let live = keys.filter(activeKeys.contains)
-      keys = live + keys.filter { !activeKeys.contains($0) }.prefix(max(0, 18 - live.count))
+      let live = keys.filter { activeByKey[$0] != nil }
+      keys = live + keys.filter { activeByKey[$0] == nil }.prefix(max(0, 18 - live.count))
     }
     var rects = Self.performanceRects(count: keys.count, mode: mode, width: w, height: h)
     if mode == "voiceLead", let phrase = request.arrangement.events.last(where: {
@@ -995,23 +1075,36 @@ struct VideoRenderer {
           y: h * 0.32 - CGFloat(row + 1) * size - CGFloat(row) * gap, width: size, height: size)
       }
     }
-    // a flat pastel ground per mode, like the app (no dark stage)
-    var canvas = CIImage(color: CIColor(cgColor: Self.performanceGround(mode))).cropped(to: bounds)
-    var cards: [PerformanceCard] = []
+    // Resolve per-card state first so source frames can be fetched concurrently.
+    struct PendingCard {
+      let index: Int
+      let indexed: IndexedVideoEvent
+      let provider: SourceProvider
+      let sourceTime: CMTime
+      let isPlaying: Bool
+      let age: Int
+      let tile: CGRect
+      let peaks: [Float]
+      let voices: Int
+    }
+    var pending: [PendingCard] = []
+    pending.reserveCapacity(keys.count)
     for (index, identity) in keys.enumerated() {
-      let all = sorted.filter { key($0) == identity }
-      let live = active.filter { key($0) == identity }
-      let historical = all.last { $0.destinationStartSample <= sample }
+      let all = prepared.performanceEventsByKey[identity] ?? []
+      let live = activeByKey[identity] ?? []
+      let historical = all.last { $0.event.destinationStartSample <= sample }
       if (mode == "mosaic" || mode == "loopStation"), historical == nil { continue }
-      guard let event = live.last ?? historical ?? all.first, let provider = providers[event.assetId] else { continue }
-      let audioIndex = request.arrangement.videoEvents.firstIndex(of: event)
-      let peaks = audioIndex.flatMap { $0 < eventPeaks.count ? eventPeaks[$0] : nil } ?? []
+      guard let chosen = live.last ?? historical ?? all.first,
+        let provider = providers[chosen.event.assetId] else { continue }
+      let event = chosen.event
+      let audioIndex = chosen.originalIndex
+      let peaks = audioIndex < eventPeaks.count ? eventPeaks[audioIndex] : []
       let localFrame = max(0, sample - event.destinationStartSample) / 1600
       let audible = peaks.isEmpty || (localFrame < peaks.count && peaks[localFrame] > 0.0001)
       let isPlaying = !live.isEmpty && audible
       let age = isPlaying ? sample - event.destinationStartSample : 48000
       // Beat-aware punch inside a long word, without rewinding its video.
-      let curve = audioIndex.flatMap { request.arrangement.events[$0].pitchSteps } ?? []
+      let curve = request.arrangement.events[audioIndex].pitchSteps ?? []
       let onset = curve.last { $0.offsetSamples <= age }?.offsetSamples ?? 0
       let punch = isPlaying ? CGFloat(max(0, 1 - Double(age - onset) / 6500)) : 0
       let baseRect = rects[index]
@@ -1020,8 +1113,33 @@ struct VideoRenderer {
       tile.origin.y += punch * w * 0.009
       let timeSample = event.destinationStartSample + min(max(0, sample - event.destinationStartSample), event.durationSamples - 1)
       let sourceTime = Self.sourceTime(assetId: event.assetId, sample: timeSample, events: [event], duration: provider.duration)
-      var image = CIImage(cgImage: try await provider.image(at: sourceTime))
-      if let crop = request.video.clipCrops.first(where: { $0.assetId == event.assetId })?.crop {
+      pending.append(PendingCard(index: index, indexed: chosen, provider: provider, sourceTime: sourceTime,
+        isPlaying: isPlaying, age: age, tile: tile, peaks: peaks, voices: live.count))
+    }
+    var fetchedImages = [CGImage?](repeating: nil, count: pending.count)
+    try await withThrowingTaskGroup(of: (Int, CGImage).self) { group in
+      for (slot, item) in pending.enumerated() {
+        let provider = item.provider
+        let sourceTime = item.sourceTime
+        group.addTask {
+          (slot, try await provider.image(at: sourceTime))
+        }
+      }
+      for try await (slot, cgImage) in group {
+        fetchedImages[slot] = cgImage
+      }
+    }
+    // a flat pastel ground per mode, like the app (no dark stage)
+    var canvas = CIImage(color: CIColor(cgColor: Self.performanceGround(mode))).cropped(to: bounds)
+    var cards: [PerformanceCard] = []
+    for (slot, item) in pending.enumerated() {
+      guard let cgImage = fetchedImages[slot] else { continue }
+      let event = item.indexed.event
+      let tile = item.tile
+      let isPlaying = item.isPlaying
+      let sourceTime = item.sourceTime
+      var image = CIImage(cgImage: cgImage)
+      if let crop = prepared.cropsByAssetId[event.assetId] {
         image = image.cropped(to: CGRect(x: image.extent.minX + CGFloat(crop.x) * image.extent.width,
           y: image.extent.minY + CGFloat(1 - crop.y - crop.height) * image.extent.height,
           width: CGFloat(crop.width) * image.extent.width, height: CGFloat(crop.height) * image.extent.height))
@@ -1056,7 +1174,7 @@ struct VideoRenderer {
         ])?.outputImage else { throw VideoRenderError.writerFailed }
         canvas = image.applyingFilter("CIBlendWithMask", parameters: ["inputBackgroundImage": canvas, "inputMaskImage": mask]).cropped(to: bounds)
       } else { canvas = image.composited(over: canvas) }
-      cards.append(PerformanceCard(event: event, playing: isPlaying, rect: tile, index: index, age: age, peaks: peaks, voices: live.count))
+      cards.append(PerformanceCard(event: event, playing: isPlaying, rect: tile, index: item.index, age: item.age, peaks: item.peaks, voices: item.voices))
     }
     context.render(canvas, to: buffer, bounds: bounds, colorSpace: CGColorSpace(name: CGColorSpace.itur_709))
     try drawPerformanceOverlay(cards, frame: frame, request: request, peaks: waveformPeaks,
@@ -1740,7 +1858,7 @@ struct VideoRenderer {
         )
         throw VideoRenderError.writerFailed
       }
-      try await Task.sleep(nanoseconds: 10_000_000)
+      try await Task.sleep(nanoseconds: 2_000_000)
     }
   }
 
@@ -1825,16 +1943,18 @@ final class VideoWriterWatchdog: @unchecked Sendable {
   }
 }
 
-private final class SourceProvider {
-  let generator: AVAssetImageGenerator
-  let duration: CMTime
-  let timestamps: [CMTime]
-  let sourceRanges: [CMTimeRange]
+private actor SourceProvider {
+  nonisolated let generator: AVAssetImageGenerator
+  nonisolated let duration: CMTime
+  nonisolated let timestamps: [CMTime]
+  nonisolated let sourceRanges: [CMTimeRange]
 
   private var cachedImages: [Int: CGImage] = [:]
   private var recentFrames: [Int] = []
   private var cachedBytes = 0
-  private let maximumCachedBytes = 24 * 1024 * 1024
+  private let maximumCachedFrames = 48
+  private let maximumCachedBytes = 96 * 1024 * 1024
+  private let prefetchBatchSize = 10
 
   init(
     generator: AVAssetImageGenerator,
@@ -1848,40 +1968,125 @@ private final class SourceProvider {
     self.sourceRanges = sourceRanges
   }
 
-  func cancelImageGeneration() {
+  nonisolated func cancelImageGeneration() {
     generator.cancelAllCGImageGeneration()
   }
 
   func image(at time: CMTime) async throws -> CGImage {
     let index = heldFrameIndex(at: time)
     if let image = cachedImages[index] {
-      recentFrames.removeAll { $0 == index }
-      recentFrames.append(index)
+      touch(index)
       return image
     }
-    let generated: (image: CGImage, actualTime: CMTime)
-    do {
-      generated = try await generator.image(at: timestamps[index])
-    } catch {
-      let nsError = error as NSError
-      videoRenderDiagnostic(
-        "VIDEO_STAGE generator_error reflected=\(String(reflecting: error)) domain=\(nsError.domain) code=\(nsError.code)"
-      )
-      throw error
+    // Decode a small forward batch in one AVAssetImageGenerator pass so sequential playback
+    // avoids repeated random-seek keyframe decodes while preserving forceSDR and track transform.
+    var batchIndices: [Int] = [index]
+    let upper = min(timestamps.count, index + prefetchBatchSize)
+    if index + 1 < upper {
+      for next in (index + 1)..<upper where cachedImages[next] == nil {
+        batchIndices.append(next)
+      }
     }
-    let cost = generated.image.bytesPerRow * generated.image.height
-    while !recentFrames.isEmpty && (recentFrames.count >= 8 || cachedBytes + cost > maximumCachedBytes) {
+    if batchIndices.count == 1 {
+      let generated: (image: CGImage, actualTime: CMTime)
+      do {
+        generated = try await generator.image(at: timestamps[index])
+      } catch {
+        let nsError = error as NSError
+        videoRenderDiagnostic(
+          "VIDEO_STAGE generator_error reflected=\(String(reflecting: error)) domain=\(nsError.domain) code=\(nsError.code)"
+        )
+        throw error
+      }
+      store(generated.image, for: index)
+      return generated.image
+    }
+
+    let requestedTimes = batchIndices.map { NSValue(time: timestamps[$0]) }
+    let batchResults: [(index: Int, image: CGImage?, error: Error?)] = await withCheckedContinuation { continuation in
+      let lock = NSLock()
+      var remaining = requestedTimes.count
+      var collected: [(index: Int, image: CGImage?, error: Error?)] = []
+      collected.reserveCapacity(requestedTimes.count)
+      generator.generateCGImagesAsynchronously(forTimes: requestedTimes) { requestedTime, cgImage, _, result, error in
+        let matchedIndex = batchIndices.first { CMTimeCompare(self.timestamps[$0], requestedTime) == 0 }
+        lock.lock()
+        if let matchedIndex {
+          switch result {
+          case .succeeded:
+            collected.append((matchedIndex, cgImage, nil))
+          case .failed, .cancelled:
+            collected.append((matchedIndex, nil, error ?? VideoRenderError.cancelled))
+          @unknown default:
+            collected.append((matchedIndex, nil, error ?? VideoRenderError.sourceReadFailed))
+          }
+        }
+        remaining -= 1
+        let done = remaining == 0
+        lock.unlock()
+        if done {
+          continuation.resume(returning: collected)
+        }
+      }
+    }
+    var requestedImage: CGImage?
+    var requestedError: Error?
+    for item in batchResults {
+      if let cgImage = item.image {
+        store(cgImage, for: item.index)
+        if item.index == index {
+          requestedImage = cgImage
+        }
+      } else if item.index == index {
+        requestedError = item.error
+      }
+    }
+    if let requestedImage {
+      return requestedImage
+    }
+    if let cached = cachedImages[index] {
+      touch(index)
+      return cached
+    }
+    if let requestedError {
+      let nsError = requestedError as NSError
+      videoRenderDiagnostic(
+        "VIDEO_STAGE generator_error reflected=\(String(reflecting: requestedError)) domain=\(nsError.domain) code=\(nsError.code)"
+      )
+      throw requestedError
+    }
+    // Fallback to single-frame generation if the batch sequence finished without delivering the target.
+    let generated = try await generator.image(at: timestamps[index])
+    store(generated.image, for: index)
+    return generated.image
+  }
+
+  private func touch(_ index: Int) {
+    if let pos = recentFrames.firstIndex(of: index) {
+      recentFrames.remove(at: pos)
+    }
+    recentFrames.append(index)
+  }
+
+  private func store(_ image: CGImage, for index: Int) {
+    let cost = image.bytesPerRow * image.height
+    if let existing = cachedImages[index] {
+      cachedBytes -= existing.bytesPerRow * existing.height
+      if let pos = recentFrames.firstIndex(of: index) {
+        recentFrames.remove(at: pos)
+      }
+    }
+    while !recentFrames.isEmpty && (recentFrames.count >= maximumCachedFrames || cachedBytes + cost > maximumCachedBytes) {
       let oldest = recentFrames.removeFirst()
-      if let image = cachedImages.removeValue(forKey: oldest) {
-        cachedBytes -= image.bytesPerRow * image.height
+      if let evicted = cachedImages.removeValue(forKey: oldest) {
+        cachedBytes -= evicted.bytesPerRow * evicted.height
       }
     }
     if cost <= maximumCachedBytes {
-      cachedImages[index] = generated.image
+      cachedImages[index] = image
       recentFrames.append(index)
       cachedBytes += cost
     }
-    return generated.image
   }
 
   private func heldFrameIndex(at time: CMTime) -> Int {
@@ -2021,6 +2226,7 @@ final class MadDirector {
   let runs: [[MadVideoEvent]]
   let heard: [Int]
   private var masks: [String: MadMask?] = [:]
+  private var maskOrder: [String] = []
   private var subjects: [Int: Bool] = [:]
   private var figures: [Int: Bool] = [:]
   /// Whose everyday this is, for the cover.
@@ -2524,10 +2730,20 @@ final class MadDirector {
 
   private func mask(_ e: MadVideoEvent, _ s: Int, picture: CIImage, largest: Bool = false) -> MadMask? {
     let key = "\(e.assetId)#\(e.sourceSample(s) / 1_600)\(largest ? "L" : "")"
-    if let cached = masks[key] { return cached }
+    if let cached = masks[key] {
+      if let pos = maskOrder.firstIndex(of: key) {
+        maskOrder.remove(at: pos)
+      }
+      maskOrder.append(key)
+      return cached
+    }
     let made = Self.foregroundMask(picture, largest: largest, renderContext: renderContext)
-    if masks.count > 160 { masks.removeAll() }
+    if maskOrder.count >= 240 {
+      let oldest = maskOrder.removeFirst()
+      masks.removeValue(forKey: oldest)
+    }
     masks[key] = made
+    maskOrder.append(key)
     return made
   }
 
@@ -2555,7 +2771,21 @@ final class MadDirector {
     // Include Vision in the lifecycle barrier. Foreground extraction keeps its
     // existing accelerator; background extraction cannot submit GPU work.
     return renderContext.withRenderer { context, backgrounded in
-      guard let cg = context.createCGImage(picture, from: picture.extent) else { return nil }
+      // Downscale large inputs before Vision foreground segmentation so 1080p renders run
+      // much faster, then scale the resulting mask back to the original picture coordinates.
+      let maxVisionDim: CGFloat = 512
+      let longestSide = max(picture.extent.width, picture.extent.height)
+      let downscale = longestSide > maxVisionDim ? maxVisionDim / longestSide : 1
+      let visionInput: CIImage
+      if downscale < 1 {
+        visionInput = picture
+          .transformed(by: CGAffineTransform(translationX: -picture.extent.minX, y: -picture.extent.minY)
+            .concatenating(CGAffineTransform(scaleX: downscale, y: downscale)))
+      } else {
+        visionInput = picture
+      }
+      let renderExtent = visionInput.extent.integral
+      guard !renderExtent.isEmpty, let cg = context.createCGImage(visionInput, from: renderExtent) else { return nil }
       let handler = VNImageRequestHandler(cgImage: cg, options: [:])
       let request = VNGenerateForegroundInstanceMaskRequest()
       request.usesCPUOnly = backgrounded
@@ -2578,11 +2808,12 @@ final class MadDirector {
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
         guard w > 0, h > 0, let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
         let row = CVPixelBufferGetBytesPerRow(buffer)
+        let step = downscale < 1 ? 2 : 4
         var minX = w, maxX = -1, minY = h, maxY = -1, on = 0, rowsOn = 0, samples = 0
-        for y in stride(from: 0, to: h, by: 4) {
+        for y in stride(from: 0, to: h, by: step) {
           let line = base.advanced(by: y * row).assumingMemoryBound(to: Float32.self)
           var any = false
-          for x in stride(from: 0, to: w, by: 4) {
+          for x in stride(from: 0, to: w, by: step) {
             samples += 1
             if line[x] > 0.5 {
               on += 1
@@ -2593,12 +2824,19 @@ final class MadDirector {
           if any { rowsOn += 1 }
         }
         guard maxX >= minX, maxY >= minY else { return nil }
-        let image = CIImage(cvPixelBuffer: buffer).transformed(by: CGAffineTransform(
-          translationX: picture.extent.minX, y: picture.extent.minY))
+        let scaleX = picture.extent.width / CGFloat(w)
+        let scaleY = picture.extent.height / CGFloat(h)
+        let maskTransform = CGAffineTransform(scaleX: scaleX, y: scaleY)
+          .concatenating(CGAffineTransform(translationX: picture.extent.minX, y: picture.extent.minY))
+        let image = CIImage(cvPixelBuffer: buffer).transformed(by: maskTransform)
         // pixel rows run top-down; Core Image runs bottom-up
-        let box = CGRect(x: picture.extent.minX + CGFloat(minX), y: picture.extent.minY + CGFloat(h - 1 - maxY),
-          width: CGFloat(maxX - minX + 4), height: CGFloat(maxY - minY + 4))
-        let boxRows = Double(max(1, (maxY - minY) / 4 + 1))
+        let box = CGRect(
+          x: picture.extent.minX + CGFloat(minX) * scaleX,
+          y: picture.extent.minY + CGFloat(h - 1 - maxY) * scaleY,
+          width: CGFloat(maxX - minX + step) * scaleX,
+          height: CGFloat(maxY - minY + step) * scaleY
+        )
+        let boxRows = Double(max(1, (maxY - minY) / step + 1))
         return MadMask(image: image, box: box, rowsFilled: Double(rowsOn) / boxRows,
           coverage: Double(on) / Double(max(1, samples)))
       } catch {
@@ -3618,26 +3856,36 @@ struct CollectFrameRenderer {
 extension VideoRenderer {
   /// とびだす: the same "who is sounding" rules as the other forms, drawn as 3D window cards.
   fileprivate func drawWindowFrame(_ frame: Int, request: VideoRenderRequestPayload,
+    prepared: PreparedRenderData,
     providers: [String: SourceProvider], eventPeaks: [[Float]], renderer: WindowFrameRenderer,
     into buffer: CVPixelBuffer, width: Int, height: Int) async throws {
     let sample = frame * 1600
-    let sorted = request.arrangement.videoEvents.enumerated().sorted {
-      $0.element.destinationStartSample == $1.element.destinationStartSample
-        ? $0.offset < $1.offset
-        : $0.element.destinationStartSample < $1.element.destinationStartSample
-    }.map(\.element)
-    var keys: [String] = []
-    for event in sorted where !keys.contains(event.assetId) { keys.append(event.assetId) }
-    keys = Array(keys.prefix(6))
-    let active = sorted.filter { sample >= $0.destinationStartSample && sample < $0.destinationStartSample + $0.durationSamples }
-    var cards: [(key: String, image: CGImage?, frameKey: String, playing: Bool, age: Int, punch: CGFloat)] = []
+    let keys = prepared.windowKeys
+    let active = prepared.sortedEvents.filter {
+      sample >= $0.event.destinationStartSample && sample < $0.event.destinationStartSample + $0.event.durationSamples
+    }
+    var activeByAsset: [String: [IndexedVideoEvent]] = [:]
+    for item in active { activeByAsset[item.event.assetId, default: []].append(item) }
+
+    struct PendingWindowCard {
+      let key: String
+      let provider: SourceProvider
+      let time: CMTime
+      let frameKey: String
+      let playing: Bool
+      let age: Int
+      let punch: CGFloat
+    }
+    var pending: [PendingWindowCard] = []
+    pending.reserveCapacity(keys.count)
     for key in keys {
-      let all = sorted.filter { $0.assetId == key }
-      let live = active.filter { $0.assetId == key }
-      guard let event = live.last ?? all.last(where: { $0.destinationStartSample <= sample }) ?? all.first,
+      let all = prepared.windowEventsByKey[key] ?? []
+      let live = activeByAsset[key] ?? []
+      guard let chosen = live.last ?? all.last(where: { $0.event.destinationStartSample <= sample }) ?? all.first,
         let provider = providers[key] else { continue }
-      let audioIndex = request.arrangement.videoEvents.firstIndex(of: event)
-      let peaks = audioIndex.flatMap { $0 < eventPeaks.count ? eventPeaks[$0] : nil } ?? []
+      let event = chosen.event
+      let audioIndex = chosen.originalIndex
+      let peaks = audioIndex < eventPeaks.count ? eventPeaks[audioIndex] : []
       let localFrame = max(0, sample - event.destinationStartSample) / 1600
       let audible = peaks.isEmpty || (localFrame < peaks.count && peaks[localFrame] > 0.0001)
       let playing = !live.isEmpty && audible
@@ -3645,25 +3893,51 @@ extension VideoRenderer {
       let punch = playing ? CGFloat(max(0, 1 - Double(age) / 6500)) : 0
       let timeSample = event.destinationStartSample + min(max(0, sample - event.destinationStartSample), event.durationSamples - 1)
       let time = Self.sourceTime(assetId: key, sample: timeSample, events: [event], duration: provider.duration)
-      var image = try await provider.image(at: time)
-      // fill a 3:4 window, keeping any crop the person chose
-      let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-      var area = full
-      if let crop = request.video.clipCrops.first(where: { $0.assetId == key })?.crop {
-        area = CGRect(x: CGFloat(crop.x) * full.width, y: CGFloat(crop.y) * full.height,
-          width: CGFloat(crop.width) * full.width, height: CGFloat(crop.height) * full.height)
-      }
-      let target: CGFloat = 3.0 / 4.0
-      if area.width / area.height > target {
-        let w = area.height * target
-        area = CGRect(x: area.midX - w / 2, y: area.minY, width: w, height: area.height)
-      } else {
-        let h = area.width / target
-        area = CGRect(x: area.minX, y: area.midY - h / 2, width: area.width, height: h)
-      }
-      if let cropped = image.cropping(to: area.integral) { image = cropped }
       let frameKey = "\(key)@\(Int((CMTimeGetSeconds(time) * 30).rounded()))"
-      cards.append((key: key, image: Optional(image), frameKey: frameKey, playing: playing, age: age, punch: punch))
+      pending.append(PendingWindowCard(key: key, provider: provider, time: time, frameKey: frameKey,
+        playing: playing, age: age, punch: punch))
+    }
+
+    var fetchedImages = [CGImage?](repeating: nil, count: pending.count)
+    try await withThrowingTaskGroup(of: (Int, CGImage).self) { group in
+      for (slot, item) in pending.enumerated() {
+        // Skip re-decoding & re-cropping when WindowFrameRenderer already holds this frameKey.
+        if renderer.hasCachedCard(key: item.key, frameKey: item.frameKey) { continue }
+        let provider = item.provider
+        let time = item.time
+        group.addTask {
+          (slot, try await provider.image(at: time))
+        }
+      }
+      for try await (slot, cgImage) in group {
+        fetchedImages[slot] = cgImage
+      }
+    }
+
+    var cards: [(key: String, image: CGImage?, frameKey: String, playing: Bool, age: Int, punch: CGFloat)] = []
+    cards.reserveCapacity(pending.count)
+    for (slot, item) in pending.enumerated() {
+      var croppedImage: CGImage?
+      if var image = fetchedImages[slot] {
+        // fill a 3:4 window, keeping any crop the person chose
+        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        var area = full
+        if let crop = prepared.cropsByAssetId[item.key] {
+          area = CGRect(x: CGFloat(crop.x) * full.width, y: CGFloat(crop.y) * full.height,
+            width: CGFloat(crop.width) * full.width, height: CGFloat(crop.height) * full.height)
+        }
+        let target: CGFloat = 3.0 / 4.0
+        if area.width / area.height > target {
+          let w = area.height * target
+          area = CGRect(x: area.midX - w / 2, y: area.minY, width: w, height: area.height)
+        } else {
+          let h = area.width / target
+          area = CGRect(x: area.minX, y: area.midY - h / 2, width: area.width, height: h)
+        }
+        if let cropped = image.cropping(to: area.integral) { image = cropped }
+        croppedImage = image
+      }
+      cards.append((key: item.key, image: croppedImage, frameKey: item.frameKey, playing: item.playing, age: item.age, punch: item.punch))
     }
     var shown: [String: String] = [:]
     for (index, key) in keys.enumerated() {

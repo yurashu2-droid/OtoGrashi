@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Accelerate)
+import Accelerate
+#endif
 
 /// Local, source-derived pitch processing. No oscillator/backing track is played
 /// independently of a recording. Foundation-only so the actual DSP is testable
@@ -40,6 +43,18 @@ enum EverydayAudioDSP {
     guard maxLag > 3, width > maxLag else { return nil }
     var cmnd = [Double](repeating: 1, count: maxLag + 2)
     var accumulated = 0.0
+    #if canImport(Accelerate)
+    signal.withUnsafeBufferPointer { buf in
+      guard let base = buf.baseAddress else { return }
+      let count = vDSP_Length(width)
+      for lag in 1...maxLag + 1 {
+        var difference = 0.0
+        vDSP_distancesqD(base, 1, base.advanced(by: lag), 1, &difference, count)
+        accumulated += difference
+        if accumulated > 0 { cmnd[lag] = difference * Double(lag) / accumulated }
+      }
+    }
+    #else
     for lag in 1...maxLag + 1 {
       var difference = 0.0
       for i in 0..<width {
@@ -49,6 +64,7 @@ enum EverydayAudioDSP {
       accumulated += difference
       if accumulated > 0 { cmnd[lag] = difference * Double(lag) / accumulated }
     }
+    #endif
     var lag = 2
     var bestLag = 2
     while lag <= maxLag {
@@ -233,12 +249,18 @@ enum EverydayAudioDSP {
   /// rise and fall around the note, so speech still sounds like speech.
   /// Consonants and breath are read at the same pace, untouched.
   static func renderStretched(_ source: [Float], count: Int, targetMidiNote: Double, stretch: Double,
-                              refMidi: Double?, cancellationCheck: (() throws -> Void)? = nil) throws -> [Float] {
+                              refMidi: Double?, prepared: PreparedSource? = nil,
+                              cancellationCheck: (() throws -> Void)? = nil) throws -> [Float] {
     guard count > 0, count <= 1_440_000, !source.isEmpty, source.count <= 720_000,
       source.allSatisfy(\.isFinite), stretch.isFinite, (0.05...2).contains(stretch),
       targetMidiNote.isFinite, (24...100).contains(targetMidiNote)
     else { throw Failure.invalidInput }
-    let frames = try track(source, cancellationCheck: cancellationCheck)
+    let frames: [Frame]
+    if let prepared, prepared.dry.count == source.count, !prepared.frames.isEmpty {
+      frames = prepared.frames
+    } else {
+      frames = try track(source, cancellationCheck: cancellationCheck)
+    }
     guard frames.contains(where: { $0.pitch != nil }) else {
       return timeStretchedDry(source, count: count, stretch: stretch)
     }

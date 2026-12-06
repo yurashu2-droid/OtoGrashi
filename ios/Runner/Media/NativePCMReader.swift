@@ -135,6 +135,105 @@ struct NativePCMReader {
     )
   }
 
+  /// Scans audio sequentially and stops as soon as a sample above `threshold` is found.
+  /// Returns the exact same first-audible sample index as decoding the full range,
+  /// without decoding the remainder of the file.
+  func firstAudibleSample(
+    url: URL,
+    startSample: Int,
+    durationSamples: Int,
+    threshold: Float = 0.001,
+    cancellation: CancellationToken? = nil
+  ) throws -> Int? {
+    guard cancellation?.isCancelled != true else { throw AudioRenderError.cancelled }
+    let (endSample, overflow) = startSample.addingReportingOverflow(durationSamples)
+    guard startSample >= 0, durationSamples > 0, !overflow else {
+      throw AudioRenderError.sourceOutOfBounds
+    }
+    let requestedRange = startSample..<endSample
+    let nativeRange = try trackRange(url: url)
+    let decodeStart = max(requestedRange.lowerBound, nativeRange.startSample)
+    let decodeEnd = min(requestedRange.upperBound, nativeRange.endSample)
+    guard decodeEnd > decodeStart else { throw AudioRenderError.sourceOutOfBounds }
+
+    let asset = AVURLAsset(url: url)
+    guard let track = asset.tracks(withMediaType: .audio).first else {
+      throw AudioRenderError.readFailed
+    }
+    let reader = try AVAssetReader(asset: asset)
+    reader.timeRange = CMTimeRange(
+      start: CMTime(
+        value: CMTimeValue(decodeStart),
+        timescale: CMTimeScale(Self.sampleRate)
+      ),
+      duration: CMTime(
+        value: CMTimeValue(decodeEnd - decodeStart),
+        timescale: CMTimeScale(Self.sampleRate)
+      )
+    )
+    let settings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatLinearPCM,
+      AVSampleRateKey: Self.sampleRate,
+      AVNumberOfChannelsKey: 1,
+      AVLinearPCMBitDepthKey: 32,
+      AVLinearPCMIsFloatKey: true,
+      AVLinearPCMIsBigEndianKey: false,
+      AVLinearPCMIsNonInterleaved: false,
+    ]
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+    output.alwaysCopiesSampleData = false
+    guard reader.canAdd(output) else { throw AudioRenderError.readFailed }
+    reader.add(output)
+    guard reader.startReading() else { throw AudioRenderError.readFailed }
+
+    var scratch: [Float] = []
+    while let sampleBuffer = output.copyNextSampleBuffer() {
+      if cancellation?.isCancelled == true {
+        reader.cancelReading()
+        throw AudioRenderError.cancelled
+      }
+      guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
+      let byteCount = CMBlockBufferGetDataLength(block)
+      let valueCount = min(CMSampleBufferGetNumSamples(sampleBuffer), byteCount / 4)
+      guard valueCount > 0 else { continue }
+      if scratch.count < valueCount {
+        scratch = [Float](repeating: 0, count: valueCount)
+      }
+      let status = scratch.withUnsafeMutableBytes { storage in
+        CMBlockBufferCopyDataBytes(
+          block,
+          atOffset: 0,
+          dataLength: valueCount * MemoryLayout<Float>.size,
+          destination: storage.baseAddress!
+        )
+      }
+      guard status == kCMBlockBufferNoErr else { throw AudioRenderError.readFailed }
+      let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+      let bufferStart = try Self.sampleIndex(presentationTime)
+      let duration = CMSampleBufferGetDuration(sampleBuffer)
+      let mappedValueCount: Int
+      if duration.isNumeric, duration.value >= 0 {
+        let bufferEnd = try Self.sampleIndex(CMTimeAdd(presentationTime, duration))
+        mappedValueCount = min(valueCount, max(0, bufferEnd - bufferStart))
+      } else {
+        mappedValueCount = valueCount
+      }
+      let coveredStart = max(bufferStart, requestedRange.lowerBound)
+      let coveredEnd = min(bufferStart + mappedValueCount, requestedRange.upperBound)
+      guard coveredEnd > coveredStart else { continue }
+      let sourceOffset = coveredStart - bufferStart
+      let count = coveredEnd - coveredStart
+      for i in 0..<count {
+        if abs(scratch[sourceOffset + i]) > threshold {
+          reader.cancelReading()
+          return coveredStart + i
+        }
+      }
+    }
+    if reader.status == .failed { throw AudioRenderError.readFailed }
+    return nil
+  }
+
   func place(
     values: [Float],
     bufferStartSample: Int,

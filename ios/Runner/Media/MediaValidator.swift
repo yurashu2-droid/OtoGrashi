@@ -73,54 +73,71 @@ struct MediaValidator {
     let width = Int(abs(transformed.width).rounded())
     let height = Int(abs(transformed.height).rounded())
     let reader = try AVAssetReader(asset: asset)
+    let needsPixelDecode = expectedVideoCueFrame != nil
     let output = AVAssetReaderTrackOutput(
       track: videoTracks[0],
-      outputSettings: [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-      ]
+      outputSettings: needsPixelDecode
+        ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        : nil
     )
+    output.alwaysCopiesSampleData = false
     guard reader.canAdd(output) else { throw VideoRenderError.sourceReadFailed }
     reader.add(output)
     guard reader.startReading() else { throw VideoRenderError.sourceReadFailed }
     var frames = 0
     var frameTimestampsValid = true
+    var compressedTimestamps: [CMTime] = []
+    if !needsPixelDecode {
+      compressedTimestamps.reserveCapacity(expectedTotalSamples / 1_600)
+    }
     var cueScores: [(frame: Int, timeUs: Int64, score: Int)] = []
     while let sample = output.copyNextSampleBuffer() {
       try checkCancellation(cancellation)
-      if CMTimeCompare(
-        CMSampleBufferGetPresentationTimeStamp(sample),
-        CMTime(value: CMTimeValue(frames), timescale: 30)
-      ) != 0 {
-        frameTimestampsValid = false
-      }
-      if expectedVideoCueFrame != nil, frames < 30,
-        let pixelBuffer = CMSampleBufferGetImageBuffer(sample)
-      {
-        cueScores.append((
-          frame: frames,
-          timeUs: CMTimeConvertScale(
-            CMSampleBufferGetPresentationTimeStamp(sample),
-            timescale: 1_000_000,
-            method: .roundHalfAwayFromZero
-          ).value,
-          score: brightPixelScore(pixelBuffer)
-        ))
+      guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+      let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+      if needsPixelDecode {
+        if CMTimeCompare(pts, CMTime(value: CMTimeValue(frames), timescale: 30)) != 0 {
+          frameTimestampsValid = false
+        }
+        if frames < 30, let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
+          cueScores.append((
+            frame: frames,
+            timeUs: CMTimeConvertScale(
+              pts,
+              timescale: 1_000_000,
+              method: .roundHalfAwayFromZero
+            ).value,
+            score: brightPixelScore(pixelBuffer)
+          ))
+        }
+      } else {
+        compressedTimestamps.append(pts)
       }
       frames += 1
     }
     guard reader.status == .completed else { throw VideoRenderError.sourceReadFailed }
+    if !needsPixelDecode {
+      // Compressed H.264 packets may arrive in decode order (B-frames); sort by PTS before verifying.
+      compressedTimestamps.sort { CMTimeCompare($0, $1) < 0 }
+      for (index, pts) in compressedTimestamps.enumerated() {
+        if CMTimeCompare(pts, CMTime(value: CMTimeValue(index), timescale: 30)) != 0 {
+          frameTimestampsValid = false
+          break
+        }
+      }
+    }
 
     try checkCancellation(cancellation)
-    let range = try NativePCMReader().trackRange(url: url)
-    let decoded = try NativePCMReader().readTimeline(
+    let pcmReader = NativePCMReader()
+    let range = try pcmReader.trackRange(url: url)
+    guard let firstAudible = try pcmReader.firstAudibleSample(
       url: url,
       startSample: range.startSample,
-      durationSamples: min(expectedTotalSamples, range.endSample - range.startSample)
-    )
-    guard let audibleOffset = decoded.samples.firstIndex(where: { abs($0) > 0.001 }) else {
+      durationSamples: min(expectedTotalSamples, range.endSample - range.startSample),
+      cancellation: cancellation
+    ) else {
       throw VideoRenderError.sourceReadFailed
     }
-    let firstAudible = range.startSample + audibleOffset
     let cue = cueScores.max { left, right in left.score < right.score }
     let onsetTimeUs = Int64(firstAudible) * 1_000_000 / 48_000
     let syncDelta = cue.map { abs($0.timeUs - onsetTimeUs) }

@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreML
 import CryptoKit
@@ -228,9 +229,27 @@ final class WindowHeightMaps {
         for x in 0..<width { values[y * width + x] = Float(line[x]) }
       }
     case kCVPixelFormatType_OneComponent16Half, kCVPixelFormatType_DepthFloat16, kCVPixelFormatType_DisparityFloat16:
-      for y in 0..<height {
-        let line = base.advanced(by: y * row).assumingMemoryBound(to: UInt16.self)
-        for x in 0..<width { values[y * width + x] = Self.half(line[x]) }
+      var src = vImage_Buffer(
+        data: base,
+        height: vImagePixelCount(height),
+        width: vImagePixelCount(width),
+        rowBytes: row
+      )
+      let converted = values.withUnsafeMutableBufferPointer { dstBuf -> vImage_Error in
+        guard let dstBase = dstBuf.baseAddress else { return kvImageNullPointerArgument }
+        var dst = vImage_Buffer(
+          data: UnsafeMutableRawPointer(dstBase),
+          height: vImagePixelCount(height),
+          width: vImagePixelCount(width),
+          rowBytes: width * MemoryLayout<Float>.size
+        )
+        return vImageConvert_Planar16FtoPlanarF(&src, &dst, vImage_Flags(kvImageNoFlags))
+      }
+      if converted != kvImageNoError {
+        for y in 0..<height {
+          let line = base.advanced(by: y * row).assumingMemoryBound(to: UInt16.self)
+          for x in 0..<width { values[y * width + x] = Self.half(line[x]) }
+        }
       }
     case kCVPixelFormatType_OneComponent32Float, kCVPixelFormatType_DepthFloat32, kCVPixelFormatType_DisparityFloat32:
       for y in 0..<height {
@@ -421,8 +440,9 @@ final class WindowFrameRenderer {
     light.intensity = 900
     light.castsShadow = true
     light.shadowRadius = 10
-    light.shadowSampleCount = 16
-    light.shadowMapSize = CGSize(width: 2048, height: 2048)
+    light.shadowSampleCount = 8
+    let shadowDim = width >= 720 ? 1024 : 512
+    light.shadowMapSize = CGSize(width: shadowDim, height: shadowDim)
     light.shadowColor = UIColor(white: 0.1, alpha: 0.28)
     light.orthographicScale = 8
     sun.light = light
@@ -529,6 +549,10 @@ final class WindowFrameRenderer {
 
   // MARK: drawing
 
+  func hasCachedCard(key: String, frameKey: String) -> Bool {
+    cards[key]?.lastFrameKey == frameKey
+  }
+
   func draw(frame: Int, arrangement: ArrangementPayload? = nil, titles: WindowTitles? = nil,
     cards keyed: [(key: String, image: CGImage?, frameKey: String, playing: Bool, age: Int, punch: CGFloat)],
     into buffer: CVPixelBuffer) throws {
@@ -570,7 +594,9 @@ final class WindowFrameRenderer {
         cards[item.key] = made
         return made
       }()
-      if let image = item.image { card.show(image: image, heights: heights.heights(for: image, key: item.frameKey)) }
+      if let image = item.image, card.lastFrameKey != item.frameKey {
+        card.show(image: image, heights: heights.heights(for: image, key: item.frameKey), frameKey: item.frameKey)
+      }
       nodes.append(card)
     }
     let lead = keyed.indices.filter { keyed[$0].playing }.min { keyed[$0].age < keyed[$1].age }
@@ -641,7 +667,7 @@ final class WindowFrameRenderer {
       let hero = nodes[focusIndex]
       hero.root.position = SCNVector3(-0.85, 0, 0)
       let item = keyed[focusIndex]
-      if item.playing, item.age < lastCaptureAge, let image = item.image, captured.count < 4 {
+      if item.playing, item.age < lastCaptureAge, let image = item.image ?? hero.currentImage, captured.count < 4 {
         captured.append((image, heights.heights(for: image, key: item.frameKey)))
       }
       lastCaptureAge = item.playing ? item.age : .max
@@ -743,9 +769,9 @@ final class WindowFrameRenderer {
       card.setDimmed(!item.playing)
     }
 
-    // SceneKit draws the frame itself (with 4x multisampling); we only copy it into the video
+    // SceneKit draws the frame itself (2x MSAA for full, none for preview); we only copy it into the video
     let snapshot = renderer.snapshot(atTime: TimeInterval(t), with: CGSize(width: width, height: height),
-      antialiasingMode: .multisampling4X)
+      antialiasingMode: width >= 720 ? .multisampling2X : .none)
     guard let picture = snapshot.cgImage else {
       lastProblem = "snapshot had no image"
       throw VideoRenderError.writerFailed
@@ -938,6 +964,8 @@ private final class WindowCard {
   private let shellMaterial = SCNMaterial()
   private let w: Float, h: Float
   private var lastImage: CGImage?
+  private(set) var lastFrameKey: String?
+  var currentImage: CGImage? { lastImage }
 
   init(width: Float, height: Float) {
     w = width; h = height
@@ -970,9 +998,14 @@ private final class WindowCard {
     shellMaterial.multiply.contents = tint
   }
 
-  func show(image: CGImage, heights: [Float]?) {
-    guard image !== lastImage else { return }
+  func show(image: CGImage, heights: [Float]?, frameKey: String? = nil) {
+    if let frameKey, frameKey == lastFrameKey { return }
+    guard image !== lastImage else {
+      if let frameKey { lastFrameKey = frameKey }
+      return
+    }
     lastImage = image
+    lastFrameKey = frameKey
     photo.diffuse.contents = image
     shellMaterial.diffuse.contents = image
     shellMaterial.emission.contents = image

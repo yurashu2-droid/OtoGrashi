@@ -414,6 +414,60 @@ struct AudioRenderer {
     var musicalFragments: [String: [Float]] = [:]
     var preparedPitch: [String: EverydayAudioDSP.PreparedSource] = [:]
     var cachedPreparedPitchSamples = 0
+    // Precompute the required PCM span per asset so we decode each asset once instead of
+    // opening AVAssetReader up to 512 times across events.
+    var assetSpans: [String: Range<Int>] = [:]
+    for event in arrangement.events {
+      guard let sourceDuration = event.sourceDurationSamples else { continue }
+      let span = event.sourceStartSample..<(event.sourceStartSample + sourceDuration)
+      if let existing = assetSpans[event.assetId] {
+        assetSpans[event.assetId] = min(existing.lowerBound, span.lowerBound)..<max(existing.upperBound, span.upperBound)
+      } else {
+        assetSpans[event.assetId] = span
+      }
+    }
+    var assetPCMCache: [String: PCMReadResult] = [:]
+    let maximumAssetCacheSamples = 2_880_000 // 60 s at 48 kHz (~11.5 MB)
+    func readSourceSamples(
+      assetId: String,
+      url: URL,
+      startSample: Int,
+      durationSamples: Int,
+      trackRange: NativePCMReader.TrackRange
+    ) throws -> [Float] {
+      let requestedEnd = startSample + durationSamples
+      if let span = assetSpans[assetId],
+        span.count <= maximumAssetCacheSamples,
+        span.lowerBound >= trackRange.startSample,
+        span.upperBound <= trackRange.endSample
+      {
+        let cached: PCMReadResult
+        if let existing = assetPCMCache[assetId] {
+          cached = existing
+        } else {
+          let loaded = try reader.readTimeline(
+            url: url,
+            startSample: span.lowerBound,
+            durationSamples: span.count,
+            cancellation: cancellation
+          )
+          assetPCMCache[assetId] = loaded
+          cached = loaded
+        }
+        let offset = startSample - cached.requestedRange.lowerBound
+        if offset >= 0, offset + durationSamples <= cached.samples.count,
+          cached.coveredRanges.contains(where: { $0.lowerBound < requestedEnd && $0.upperBound > startSample })
+        {
+          return Array(cached.samples[offset..<(offset + durationSamples)])
+        }
+      }
+      return try reader.readTimeline(
+        url: url,
+        startSample: startSample,
+        durationSamples: durationSamples,
+        cancellation: cancellation
+      ).samples
+    }
 
     for index in arrangement.events.indices {
       try checkCancellation(cancellation)
@@ -439,12 +493,29 @@ struct AudioRenderer {
         if let cached = musicalFragments[key] {
           processed = cached
         } else if let stretch = event.stretch, let note = event.targetMidiNote {
-          let decoded = try reader.readTimeline(url: url,
+          let samples = try readSourceSamples(
+            assetId: event.assetId, url: url,
             startSample: event.sourceStartSample, durationSamples: sourceDuration,
-            cancellation: cancellation)
+            trackRange: trackRange)
+          let leveled = EverydayAudioDSP.matchLevel(samples)
           do {
-            processed = try EverydayAudioDSP.renderStretched(EverydayAudioDSP.matchLevel(decoded.samples),
+            let stretchPrepKey = "stretch|\(event.assetId)|\(event.sourceStartSample)|\(sourceDuration)"
+            let prepared: EverydayAudioDSP.PreparedSource
+            if let cached = preparedPitch[stretchPrepKey] {
+              prepared = cached
+            } else {
+              let value = try EverydayAudioDSP.prepare(leveled,
+                count: sourceDuration, reverse: false,
+                cancellationCheck: { try self.checkCancellation(cancellation) })
+              prepared = value
+              if cachedPreparedPitchSamples <= Self.maximumPreparedPitchSamples - value.storageSampleCost {
+                preparedPitch[stretchPrepKey] = value
+                cachedPreparedPitchSamples += value.storageSampleCost
+              }
+            }
+            processed = try EverydayAudioDSP.renderStretched(leveled,
               count: event.durationSamples, targetMidiNote: note, stretch: stretch, refMidi: event.refMidi,
+              prepared: prepared,
               cancellationCheck: { try self.checkCancellation(cancellation) })
           } catch let error as AudioRenderError { throw error }
           catch { throw AudioRenderError.pitchProcessingFailed }
@@ -453,19 +524,21 @@ struct AudioRenderer {
             cachedPitchSamples += processed.count
           }
         } else if event.hasMotion {
-          let decoded = try reader.readTimeline(url: url,
+          let samples = try readSourceSamples(
+            assetId: event.assetId, url: url,
             startSample: event.sourceStartSample, durationSamples: sourceDuration,
-            cancellation: cancellation)
-          processed = Self.motionRender(EverydayAudioDSP.matchLevel(decoded.samples), event: event)
+            trackRange: trackRange)
+          processed = Self.motionRender(EverydayAudioDSP.matchLevel(samples), event: event)
           if cachedPitchSamples <= Self.maximumCachedPitchSamples - processed.count {
             musicalFragments[key] = processed
             cachedPitchSamples += processed.count
           }
         } else {
-          let decoded = try reader.readTimeline(url: url,
+          let samples = try readSourceSamples(
+            assetId: event.assetId, url: url,
             startSample: event.sourceStartSample, durationSamples: sourceDuration,
-            cancellation: cancellation)
-          let leveled = EverydayAudioDSP.matchLevel(decoded.samples)
+            trackRange: trackRange)
+          let leveled = EverydayAudioDSP.matchLevel(samples)
           do {
             var prepared: EverydayAudioDSP.PreparedSource?
             if event.targetMidiNote != nil || !(event.pitchSteps?.isEmpty ?? true) {
