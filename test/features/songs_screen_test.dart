@@ -153,7 +153,7 @@ void main() {
     expect(made?.origin, SongOrigin.composed);
     expect(made?.hasMelody, isTrue);
     expect(songs.kept.single.id, made?.id);
-    expect(find.text('「わたしの曲」を自分の曲に入れました'), findsOneWidget);
+    expect(find.text('「わたしの曲」を手もとの曲に入れました'), findsOneWidget);
     await reveal(tester, find.text('アプリでつくった曲'));
   });
 

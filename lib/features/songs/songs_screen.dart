@@ -371,7 +371,7 @@ final class _SongChoicesState extends State<_SongChoices> {
       ),
     );
     if (!mounted) return;
-    _say('「${song.title}」を自分の曲に入れました');
+    _say('「${song.title}」を手もとの曲に入れました');
     widget.onMakeWithSong?.call(song);
   }
 
@@ -684,7 +684,7 @@ final class _SongChoicesState extends State<_SongChoices> {
     SongLibrary library,
     ValueChanged<CustomSong>? makeWithSong,
   ) => [
-    const _GroupLabel('自分の曲'),
+    const _GroupLabel('手もとの曲'),
     const SizedBox(height: 10),
     for (final (index, song) in library.local.indexed)
       Padding(

@@ -246,8 +246,11 @@ class _ComposerScreenState extends State<ComposerScreen>
   void _save() {
     _stop();
     _dirty = false;
-    Navigator.of(context)
-        .pop<ComposedSong>((title: _title.text, lanes: _draft.toScore()));
+    final title = _title.text.trim();
+    Navigator.of(context).pop<ComposedSong>((
+      title: title.isEmpty ? widget.title : title,
+      lanes: _draft.toScore(),
+    ));
   }
 
   Future<void> _leave() async {
@@ -284,6 +287,61 @@ class _ComposerScreenState extends State<ComposerScreen>
       },
       child: Scaffold(
         backgroundColor: AppTokens.surfaceColor,
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: AppTokens.contentWidth,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                            ),
+                            onPressed: _draft.isEmpty ? null : _clear,
+                            child: const Text('ぜんぶ消す'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF4FAE8C),
+                              minimumSize: const Size.fromHeight(48),
+                            ),
+                            onPressed: _draft.hasMelody ? _save : null,
+                            child: const Text('保存して使う'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (!_draft.hasMelody)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 6),
+                        child: Text(
+                          'メロディを1音以上置くと保存できます',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppTokens.mutedInk,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -393,43 +451,6 @@ class _ComposerScreenState extends State<ComposerScreen>
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                          ),
-                          onPressed: _draft.isEmpty ? null : _clear,
-                          child: const Text('ぜんぶ消す'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF4FAE8C),
-                            minimumSize: const Size.fromHeight(48),
-                          ),
-                          onPressed: _draft.hasMelody ? _save : null,
-                          child: const Text('保存して使う'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (!_draft.hasMelody)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 6),
-                      child: Text(
-                        'メロディを1音以上置くと保存できます',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppTokens.mutedInk,
-                        ),
-                      ),
-                    ),
                 ],
               ),
             ),
