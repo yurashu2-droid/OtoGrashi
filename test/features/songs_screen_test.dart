@@ -8,6 +8,7 @@ import 'package:otogurashi/domain/melody_template.dart';
 import 'package:otogurashi/features/songs/midi_song_reader.dart';
 import 'package:otogurashi/features/songs/song_library.dart';
 import 'package:otogurashi/features/songs/songs_screen.dart';
+import 'package:otogurashi/media/tone_player.dart';
 import 'package:otogurashi/media/midi_file_picker.dart';
 import 'package:otogurashi/sharing/song_catalog.dart';
 import 'package:otogurashi/storage/song_repository.dart';
@@ -18,6 +19,7 @@ void main() {
     SongLibrary? library, {
     ValueChanged<CustomSong>? onSong,
     ValueChanged<MelodyTemplate>? onTemplate,
+    TonePlayer tones = const _SilentTones(),
   }) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -31,6 +33,7 @@ void main() {
           library: library,
           onMakeWithSong: onSong ?? (_) {},
           onMakeWithTemplate: onTemplate ?? (_) {},
+          tones: tones,
         ),
       ),
     );
@@ -124,6 +127,34 @@ void main() {
     expect(songs.kept.single.title, 'さんぽのうた');
     expect(songs.kept.single.origin, SongOrigin.imported);
     await reveal(tester, find.text('さんぽのうた'));
+  });
+
+  testWidgets('a song written on the phone is kept and used', (tester) async {
+    final songs = _MemorySongs();
+    final library = SongLibrary(songs: songs, catalog: _FakeCatalog());
+    addTearDown(library.dispose);
+    CustomSong? made;
+    await open(tester, library, onSong: (song) => made = song);
+
+    await reveal(tester, find.text('曲をつくる'));
+    await tester.tap(find.text('曲をつくる'));
+    await tester.pumpAndSettle();
+    expect(find.text('サイコロで作る'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('保存して使う'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存して使う'));
+    await tester.pumpAndSettle();
+
+    expect(made?.title, 'わたしの曲');
+    expect(made?.origin, SongOrigin.composed);
+    expect(made?.hasMelody, isTrue);
+    expect(songs.kept.single.id, made?.id);
+    expect(find.text('「わたしの曲」を自分の曲に入れました'), findsOneWidget);
+    await reveal(tester, find.text('アプリでつくった曲'));
   });
 
   testWidgets('a file that is not a song says why', (tester) async {
@@ -297,7 +328,10 @@ void main() {
     expect(library.newest.map((song) => song.id), ['r1', 'r2', 'r3']);
     expect(library.hasMore, isFalse);
 
-    catalog.failure = const SongCatalogException('通信できませんでした。', code: 'network');
+    catalog.failure = const SongCatalogException(
+      '通信できませんでした。',
+      code: 'network',
+    );
     await library.refresh();
     expect(library.catalogPhase, CatalogPhase.failed);
     expect(library.catalogMessage, '通信できませんでした。');
@@ -326,6 +360,19 @@ CatalogSong _listed(
   uses: uses,
   poster: poster,
 );
+
+final class _SilentTones implements TonePlayer {
+  const _SilentTones();
+
+  @override
+  Future<void> playSong(Int16List samples) async {}
+
+  @override
+  Future<void> playNote(Int16List samples) async {}
+
+  @override
+  Future<void> stop() async {}
+}
 
 final class _MemorySongs implements SongRepository {
   final kept = <CustomSong>[];

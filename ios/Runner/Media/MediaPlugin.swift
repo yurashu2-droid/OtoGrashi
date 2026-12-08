@@ -55,6 +55,7 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
   fileprivate let capture: CaptureService
   fileprivate let playback: PlaybackRegistry
   private lazy var shooter = SoundShooter(audioSession: .shared)
+  private lazy var tones = ToneLayers(audioSession: .shared)
 
   init(eventStream: MediaEventStreamHandler) {
     let store = ManagedMediaStore()
@@ -267,6 +268,23 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
       } catch { fail(result, error: error) }
     case "soundStop":
       shooter.stop()
+      succeed(result, value: nil)
+    case "tonePlay":
+      guard let arguments = call.arguments as? [String: Any],
+        let samples = (arguments["samples"] as? FlutterStandardTypedData)?.data,
+        let rate = (arguments["sampleRate"] as? NSNumber)?.doubleValue,
+        let layer = (arguments["layer"] as? NSNumber)?.intValue,
+        rate >= 8_000, rate <= 96_000, samples.count >= 2
+      else {
+        fail(result, error: CaptureServiceError.invalidMedia)
+        return
+      }
+      do {
+        try tones.play(samples: samples, rate: rate, layer: layer)
+        succeed(result, value: nil)
+      } catch { fail(result, error: error) }
+    case "toneStop":
+      tones.stop()
       succeed(result, value: nil)
     case "playbackPlay", "playbackPause", "playbackSeek", "playbackPosition",
       "playbackState":
@@ -769,6 +787,67 @@ final class SoundShooter {
     voice.speed.rate = Float(pow(2, min(max(semitones, -24), 24) / 12))
     voice.player.scheduleBuffer(buffer, at: nil, options: .interrupts)
     voice.player.play()
+  }
+}
+
+/// Plays sound made in Dart (16-bit mono PCM) while a song is written: one
+/// layer for the song, one for a tapped note, so a tap does not cut the song.
+final class ToneLayers {
+  private let audioSession: AudioSessionCoordinator
+  private let engine = AVAudioEngine()
+  private var layers: [AVAudioPlayerNode] = []
+  private var rate: Double = 0
+  private var observer: NSObjectProtocol?
+
+  init(audioSession: AudioSessionCoordinator) {
+    self.audioSession = audioSession
+    observer = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in self?.stop() }
+  }
+
+  deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+  func play(samples: Data, rate: Double, layer: Int) throws {
+    guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else {
+      throw CaptureServiceError.invalidMedia
+    }
+    if layers.isEmpty || rate != self.rate {
+      engine.stop()
+      for player in layers { engine.detach(player) }
+      layers = (0..<2).map { _ in AVAudioPlayerNode() }
+      for player in layers {
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+      }
+      self.rate = rate
+    }
+    let count = samples.count / 2
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+      let channel = buffer.floatChannelData?[0]
+    else { throw CaptureServiceError.invalidMedia }
+    buffer.frameLength = AVAudioFrameCount(count)
+    samples.withUnsafeBytes { raw in
+      for index in 0..<count {
+        let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: index * 2, as: Int16.self))
+        channel[index] = Float(value) / 32_768
+      }
+    }
+    if !engine.isRunning {
+      try audioSession.activateForPlayback()
+      try engine.start()
+    }
+    let player = layers[min(max(layer, 0), layers.count - 1)]
+    player.stop()
+    player.scheduleBuffer(buffer, at: nil, options: .interrupts)
+    player.play()
+  }
+
+  func stop() {
+    for player in layers { player.stop() }
+    engine.stop()
   }
 }
 

@@ -7,6 +7,9 @@ enum SongOrigin {
 
   /// taken from the catalogue that everyone posts to
   catalog,
+
+  /// written on this phone with 曲をつくる
+  composed,
 }
 
 /// [raw] as one line of at most [maximum] characters, without the line breaks
@@ -101,8 +104,8 @@ final class CustomSong {
       credit: credit is String ? credit : '',
       author: author is String && author.isNotEmpty ? author : null,
       remoteId: remoteId is String && remoteId.isNotEmpty ? remoteId : null,
-      origin: SongOrigin.values.asNameMap()[json['origin']] ??
-          SongOrigin.imported,
+      origin:
+          SongOrigin.values.asNameMap()[json['origin']] ?? SongOrigin.imported,
     );
     return song.hasMelody ? song : null;
   }

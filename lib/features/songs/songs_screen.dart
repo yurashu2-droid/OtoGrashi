@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 import '../../design/tokens.dart';
 import '../../domain/custom_song.dart';
 import '../../domain/melody_template.dart';
+import '../../media/tone_player.dart';
 import '../../sharing/song_catalog.dart';
 import '../../storage/poster_blocks.dart';
+import 'composer_screen.dart';
 import 'midi_song_reader.dart';
 import 'song_library.dart';
 import 'song_sheets.dart';
@@ -20,6 +22,7 @@ final class SongsScreen extends StatefulWidget {
     this.selectedMelody,
     this.library,
     this.onMakeWithSong,
+    this.tones = const PlatformTonePlayer(),
     super.key,
   });
 
@@ -38,6 +41,9 @@ final class SongsScreen extends StatefulWidget {
 
   /// "この曲でつくる" for one of those.
   final ValueChanged<CustomSong>? onMakeWithSong;
+
+  /// Plays the song being written in 曲をつくる.
+  final TonePlayer tones;
 
   @override
   State<SongsScreen> createState() => _SongsScreenState();
@@ -93,6 +99,7 @@ class _SongsScreenState extends State<SongsScreen> {
                 selected: widget.selectedMelody,
                 library: widget.library,
                 onMakeWithSong: widget.onMakeWithSong,
+                tones: widget.tones,
               ),
             },
           ),
@@ -246,10 +253,7 @@ final class _FriendsEntry extends StatelessWidget {
                 ),
               ),
             const SizedBox(height: 6),
-            FilledButton(
-              onPressed: onOpen,
-              child: const Text('みんなの音をひらく'),
-            ),
+            FilledButton(onPressed: onOpen, child: const Text('みんなの音をひらく')),
             if (onOpen == null) ...[
               const SizedBox(height: 8),
               const Text(
@@ -273,12 +277,14 @@ final class _SongChoices extends StatefulWidget {
     required this.selected,
     required this.library,
     required this.onMakeWithSong,
+    required this.tones,
   });
 
   final ValueChanged<MelodyTemplate>? onMake;
   final MelodyTemplate? selected;
   final SongLibrary? library;
   final ValueChanged<CustomSong>? onMakeWithSong;
+  final TonePlayer tones;
 
   @override
   State<_SongChoices> createState() => _SongChoicesState();
@@ -343,6 +349,30 @@ final class _SongChoicesState extends State<_SongChoices> {
     } else {
       widget.onMakeWithSong?.call(song);
     }
+  }
+
+  /// 曲をつくる: the song written is kept with the others and made with.
+  Future<void> _compose() async {
+    final library = widget.library;
+    if (library == null) return;
+    final made = await Navigator.of(context).push<ComposedSong>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => ComposerScreen(tones: widget.tones),
+      ),
+    );
+    if (made == null) return;
+    final song = await library.keep(
+      CustomSong(
+        id: newSongId(),
+        title: made.title,
+        lanes: made.lanes,
+        origin: SongOrigin.composed,
+      ),
+    );
+    if (!mounted) return;
+    _say('「${song.title}」を自分の曲に入れました');
+    widget.onMakeWithSong?.call(song);
   }
 
   Future<void> _post(CustomSong song) async {
@@ -588,10 +618,7 @@ final class _SongChoicesState extends State<_SongChoices> {
                 child: Text('表示しない人（${library.blocked.length}人）'),
               ),
             if (library.canPost)
-              TextButton(
-                onPressed: _showMine,
-                child: const Text('自分の投稿をみる'),
-              ),
+              TextButton(onPressed: _showMine, child: const Text('自分の投稿をみる')),
           ],
         ),
     ];
@@ -657,7 +684,7 @@ final class _SongChoicesState extends State<_SongChoices> {
     SongLibrary library,
     ValueChanged<CustomSong>? makeWithSong,
   ) => [
-    const _GroupLabel('よみこんだ曲'),
+    const _GroupLabel('自分の曲'),
     const SizedBox(height: 10),
     for (final (index, song) in library.local.indexed)
       Padding(
@@ -668,26 +695,41 @@ final class _SongChoicesState extends State<_SongChoices> {
             if (song.credit.isNotEmpty) song.credit,
             if (song.author case final author?)
               '$authorさんの投稿'
+            else if (song.origin == SongOrigin.composed)
+              'アプリでつくった曲'
             else
               'MIDIから読み込んだ曲',
           ].join(' · '),
           color: AppTokens.soundColor(index + 3),
           onMake: makeWithSong == null ? null : () => makeWithSong(song),
           menu: [
-            if (library.canPost && song.origin == SongOrigin.imported)
+            if (library.canPost && song.origin != SongOrigin.catalog)
               ('みんなに投稿する', () => _post(song)),
             ('この曲を消す', () => _forget(song)),
           ],
         ),
       ),
-    if (library.canImport)
-      OutlinedButton.icon(
-        onPressed: _import,
-        icon: const Icon(Icons.file_open_outlined, size: 20),
-        label: const Text('MIDIを読み込む'),
-      )
-    else if (library.local.isEmpty)
-      const _Notice('読み込んだ曲は、ここに並びます。'),
+    Row(
+      children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: _compose,
+            icon: const Icon(Icons.piano_outlined, size: 20),
+            label: const Text('曲をつくる'),
+          ),
+        ),
+        if (library.canImport) ...[
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: _import,
+              icon: const Icon(Icons.file_open_outlined, size: 20),
+              label: const Text('MIDIを読み込む'),
+            ),
+          ),
+        ],
+      ],
+    ),
   ];
 }
 
