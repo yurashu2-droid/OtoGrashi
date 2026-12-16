@@ -1,8 +1,13 @@
 import '../domain/arrangement.dart';
+import '../domain/lyric_cue.dart';
 import '../domain/video_recipe.dart';
 
 abstract interface class MediaAnalysisGateway {
   Future<AnalyzedClip> analyze(MediaAnalysisRequest request);
+}
+
+abstract interface class VoiceTranscriber {
+  Future<List<SpokenWord>> transcribe(String relativePath, AnalyzedClip clip);
 }
 
 abstract interface class MediaGateway implements MediaAnalysisGateway {

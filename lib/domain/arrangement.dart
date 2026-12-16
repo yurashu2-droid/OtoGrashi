@@ -17,6 +17,7 @@ enum PerformanceMode {
   voiceLead,
   neonTune,
   loopStation,
+  lyricMad,
 }
 
 enum ArrangementStyle { sparse, swaying, lively }
@@ -463,7 +464,9 @@ final class Arrangement {
       throw const MediaContractException('Song role source is not in project.');
     }
     if (sampleRate != 48000 ||
-        !const [720000, 1440000].contains(totalSamples)) {
+        (!const [720000, 1440000].contains(totalSamples) &&
+            !(performanceMode == PerformanceMode.lyricMad &&
+                totalSamples == 1872000))) {
       throw const MediaContractException('Unsupported arrangement clock.');
     }
     if (templateVersion != 1 || analysisVersion != 1 || rendererVersion != 1) {

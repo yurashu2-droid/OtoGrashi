@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otogurashi/design/rolling_tab_bar.dart';
 import 'package:otogurashi/design/tokens.dart';
 import 'package:otogurashi/domain/arrangement.dart';
+import 'package:otogurashi/domain/lyric_cue.dart';
 import 'package:otogurashi/domain/clip_asset.dart';
 import 'package:otogurashi/domain/custom_song.dart';
 import 'package:otogurashi/domain/melody_template.dart';
@@ -746,6 +747,42 @@ void main() {
     }
     expect(controller.state.preview, isNotNull);
     expect(controller.state.preview!.revision, projects.project!.revision);
+  });
+
+  test('lyric MAD transcribes only on make and leaves the previous tune available', () async {
+    final projects = _MemoryProjects();
+    final media = _FakeMedia();
+    final controller = CreationController(
+      projects: projects,
+      assets: _UnusedAssets(),
+      media: media,
+      presentation: _FakePresentation(),
+      demo: _FakeDemo(count: 6),
+      deferRendering: true,
+    );
+    addTearDown(controller.dispose);
+    await controller.startDemo();
+    controller.beginChoosing();
+    controller.selectMelody(MelodyTemplate.fate);
+    controller.selectPerformance(PerformanceMode.lyricMad);
+    controller.selectDuration(39);
+    expect(controller.state.songLabel, 'ニゲロ！マッテ！');
+    expect(media.transcriptions, 0);
+    await controller.createPreview();
+    await Future<void>.delayed(Duration.zero);
+    expect(media.transcriptions, 6);
+    final video = media.renderRequests.single.video;
+    expect(video.totalSamples, 1872000);
+    expect(video.lyrics.first.text, 'こんにちは');
+    expect(video.lyrics, hasLength(60));
+    controller.reviseSong();
+    controller.selectPerformance(PerformanceMode.mad);
+    expect(controller.state.durationSeconds, 15);
+    expect(controller.state.melody, MelodyTemplate.fate);
+    await controller.createPreview();
+    await Future<void>.delayed(Duration.zero);
+    expect(media.transcriptions, 6);
+    expect(media.renderRequests.last.video.toJson(), isNot(contains('lyrics')));
   });
 
   test('deferred choices render only when つくる is pressed', () async {
@@ -2110,7 +2147,14 @@ final class _RetryImportAssets implements AssetRepository {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
-final class _FakeMedia implements MediaGateway {
+final class _FakeMedia implements MediaGateway, VoiceTranscriber {
+  int transcriptions = 0;
+  @override
+  Future<List<SpokenWord>> transcribe(String path, AnalyzedClip clip) async {
+    transcriptions++;
+    return [(text: 'こんにちは', start: clip.sourceStartSample, duration: 24000)];
+  }
+
   CapturedMedia? pickedVideo;
   Future<CapturedMedia?> Function(String)? pickAction;
   final discardedPaths = <String>[];

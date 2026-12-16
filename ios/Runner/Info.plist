@@ -18,6 +18,8 @@
 	<string>otogurashi</string>
 	<key>NSCameraUsageDescription</key>
 	<string>暮らしの音と映像を短く録画するためにカメラを使います。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>文字MVのため、選んだ声をこの端末内で日本語の文字にします。許可しない場合は音の名前を使います。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>暮らしの音からリズムを作るためにマイクを使います。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

@@ -16,6 +16,15 @@ Arrangement arrange({
   /// the place of the chosen template's own score.
   List<List<List<int>>>? score,
 }) {
+  if (performanceMode == PerformanceMode.lyricMad) {
+    return arrangeLyricMad(
+      clips: clips,
+      style: style,
+      seed: seed,
+      melodyTemplate: melodyTemplate,
+      seconds: durationSeconds,
+    );
+  }
   final notes = score == null || !melodyTemplate.isMidiScore
       ? null
       : fitScore(score);

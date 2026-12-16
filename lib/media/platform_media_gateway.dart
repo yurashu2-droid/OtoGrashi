@@ -1,9 +1,10 @@
 import 'package:flutter/services.dart';
 
+import '../domain/lyric_cue.dart';
 import 'media_gateway.dart';
 import 'media_messages.dart';
 
-final class PlatformMediaGateway implements MediaGateway {
+final class PlatformMediaGateway implements MediaGateway, VoiceTranscriber {
   PlatformMediaGateway({MethodChannel? channel, EventChannel? eventChannel})
     : _channel = channel ?? const MethodChannel(channelName),
       _eventChannel = eventChannel ?? const EventChannel(eventChannelName);
@@ -105,6 +106,30 @@ final class PlatformMediaGateway implements MediaGateway {
   Future<AnalyzedClip> analyze(MediaAnalysisRequest request) async {
     final result = await _invokeMap('analyze', request.toJson());
     return AnalyzedClip.fromJson(result);
+  }
+
+  @override
+  Future<List<SpokenWord>> transcribe(
+    String relativePath,
+    AnalyzedClip clip,
+  ) async {
+    final segments = await _channel.invokeListMethod<Object?>(
+      'transcribeVoice',
+      {
+        'relativePath': relativePath,
+        'startSample': clip.sourceStartSample,
+        'durationSamples': clip.durationSamples,
+      },
+    );
+    return [
+      for (final row in segments ?? const [])
+        if (row case {
+          'text': String text,
+          'start': int start,
+          'duration': int duration,
+        })
+          (text: text, start: start, duration: duration),
+    ];
   }
 
   @override

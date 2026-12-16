@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../domain/arrangement.dart';
+import '../../domain/lyric_cue.dart';
 import '../../domain/arrangement_engine.dart';
 import '../../domain/custom_song.dart';
 import '../../domain/melody_template.dart';
@@ -82,7 +83,11 @@ final class CreationState {
   final bool making;
 
   /// The name of the chosen song, as shown to the person.
-  String get songLabel => melody == MelodyTemplate.imported
+  String get songLabel =>
+      performanceMode == PerformanceMode.lyricMad &&
+          melody != MelodyTemplate.none
+      ? 'ニゲロ！マッテ！'
+      : melody == MelodyTemplate.imported
       ? song?.title ?? melody.label
       : melody.label;
 
@@ -332,6 +337,7 @@ final class CreationController extends ChangeNotifier {
   late CreationState _state = _blank;
   final math.Random _random = math.Random();
   Future<void> _mutationTail = Future<void>.value();
+  final _words = <(String, int, int), List<SpokenWord>>{};
   final Map<String, _CachedAnalysis> _analysisCache = {};
   Timer? _previewRenderTimer;
   var _analysisEpoch = 0;
@@ -521,9 +527,11 @@ final class CreationController extends ChangeNotifier {
             orElse: () =>
                 unmade ? defaultPerformanceMode : PerformanceMode.natural,
           ),
-          durationSeconds: project.arrangement['totalSamples'] == 1440000
-              ? 30
-              : 15,
+          durationSeconds: switch (project.arrangement['totalSamples']) {
+            1872000 => 39,
+            1440000 => 30,
+            _ => 15,
+          },
           seed: project.arrangement['seed'] is int
               ? project.arrangement['seed']! as int
               : 1,
@@ -589,8 +597,14 @@ final class CreationController extends ChangeNotifier {
 
   void selectPerformance(PerformanceMode mode) {
     if (_disposed || mode == _state.performanceMode) return;
+    final seconds =
+        mode != PerformanceMode.lyricMad && _state.durationSeconds == 39
+        ? 15
+        : _state.durationSeconds;
     if (_holdChoices) {
-      return _holdChoice(_state.copyWith(performanceMode: mode));
+      return _holdChoice(
+        _state.copyWith(performanceMode: mode, durationSeconds: seconds),
+      );
     }
     final regenerate =
         _state.phase != CreationPhase.collecting &&
@@ -603,6 +617,7 @@ final class CreationController extends ChangeNotifier {
     _set(
       _state.copyWith(
         performanceMode: mode,
+        durationSeconds: seconds,
         compareOriginal: false,
         phase: regenerate ? CreationPhase.preparing : _state.phase,
         clearPreview: regenerate,
@@ -623,7 +638,9 @@ final class CreationController extends ChangeNotifier {
 
   void selectDuration(int seconds) {
     if (_disposed ||
-        !const [15, 30].contains(seconds) ||
+        (!const [15, 30].contains(seconds) &&
+            !(seconds == 39 &&
+                _state.performanceMode == PerformanceMode.lyricMad)) ||
         seconds == _state.durationSeconds) {
       return;
     }
@@ -975,7 +992,45 @@ final class CreationController extends ChangeNotifier {
       );
       // the project keeps its own copy of a song from outside the app
       if (song != null) arrangementJson['customSong'] = song.toJson();
+      final words = <String, List<SpokenWord>>{};
+      final VoiceTranscriber? transcriber = media is VoiceTranscriber
+          ? media as VoiceTranscriber
+          : null;
+      if (arrangement.performanceMode == PerformanceMode.lyricMad &&
+          transcriber != null) {
+        final names = project.videoRecipe['clipNames'];
+        for (final (i, analysis) in analyses.indexed) {
+          final id = analysis.assetId;
+          if (!analysis.isUsable || (names is Map && names.containsKey(id))) {
+            continue;
+          }
+          final key = (
+            id,
+            analysis.sourceStartSample,
+            analysis.durationSamples,
+          );
+          try {
+            final segments =
+                _words[key] ??
+                await transcriber.transcribe(
+                  _state.clips[i].relativePath,
+                  analysis,
+                );
+            if (_disposed || version != _requestVersion) return;
+            if (segments.isNotEmpty) words[id] = _words[key] = segments;
+          } on PlatformException {
+            // Permission denied or on-device Japanese recognition unavailable.
+            break;
+          } on MissingPluginException {
+            break;
+          }
+        }
+      }
+      if (_disposed || version != _requestVersion) return;
       final recipe = VideoRecipe.fromArrangement(
+        words: words,
+        labels: {for (final clip in _state.clips) clip.id: clip.label},
+        analyses: analyses,
         arrangement: arrangement,
         layout: _state.layout,
       );
@@ -1162,11 +1217,13 @@ final class CreationController extends ChangeNotifier {
   void _clearAnalysisCache() {
     ++_analysisEpoch;
     _analysisCache.clear();
+    _words.clear();
   }
 
   void _invalidateAnalysis(String assetId) {
     ++_analysisEpoch;
     _analysisCache.remove(assetId);
+    _words.removeWhere((key, _) => key.$1 == assetId);
   }
 
   Future<void> _loadThumbnails(List<ClipAsset> clips) async {

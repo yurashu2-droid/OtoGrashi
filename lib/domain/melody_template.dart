@@ -21,6 +21,7 @@ enum MelodyTemplate {
   // A song the person brought in (a MIDI file, or one from the catalogue).
   // Its score travels with the project, not with the app; see [fitScore].
   imported,
+  voicePop,
 }
 
 /// The order songs are offered in: tunes everyone knows first, then the
@@ -32,6 +33,7 @@ const melodyChoices = <MelodyTemplate>[
   MelodyTemplate.jingleBells,
   MelodyTemplate.furElise,
   MelodyTemplate.fate,
+  MelodyTemplate.voicePop,
   MelodyTemplate.hop,
   MelodyTemplate.wink,
   MelodyTemplate.answer,
@@ -43,6 +45,7 @@ extension MelodyTemplateDetails on MelodyTemplate {
   /// Songs driven by a bundled three-lane score (melody, bass, keys).
   bool get isMidiScore =>
       scoreId != null ||
+      this == MelodyTemplate.voicePop ||
       this == MelodyTemplate.midiScore ||
       this == MelodyTemplate.imported;
 
@@ -59,6 +62,7 @@ extension MelodyTemplateDetails on MelodyTemplate {
 
   /// [melody, bass, keys] notes as [start tick, duration tick, MIDI pitch].
   List<List<List<int>>> get scoreNotes => switch (this) {
+    MelodyTemplate.voicePop => _voicePopScore,
     // an imported song whose own score has gone missing falls back to a tune
     // that is free to use, never to another person's work
     MelodyTemplate.imported => publicDomainScores['ode_to_joy']!,
@@ -66,6 +70,7 @@ extension MelodyTemplateDetails on MelodyTemplate {
   };
 
   String get label => switch (this) {
+    MelodyTemplate.voicePop => 'こえポップ',
     MelodyTemplate.none => 'リズムだけ',
     MelodyTemplate.hop => 'はねる',
     MelodyTemplate.wink => 'スキップ',
@@ -81,6 +86,7 @@ extension MelodyTemplateDetails on MelodyTemplate {
   };
 
   String get description => switch (this) {
+    MelodyTemplate.voicePop => '声が歌になって、語尾がリズムで返ってくるオリジナル曲',
     MelodyTemplate.none => '撮った音からリズムをつくる',
     MelodyTemplate.hop => '声や生活音が、はねるメロディに変わる',
     MelodyTemplate.wink => '小刻みな音と反転カットで、MAD風に',
@@ -156,6 +162,36 @@ extension MelodyTemplateDetails on MelodyTemplate {
     // The dedicated MIDI branch uses all 148 notes in midi_score_data.dart.
     _ => const [],
   };
+}
+
+// The original one-voice demo. The three contours share the same rhythm.
+// Keep a playable score even for non-speech clips and other performance modes.
+final _voicePopScore = _makeVoicePopScore();
+
+List<List<List<int>>> _makeVoicePopScore() {
+  const a = [59, 62, 64, 64, 67, 64, 62, 64, 62, 59];
+  const b = [60, 64, 67, 67, 64, 62, 60, 62, 60, 57];
+  const end = [59, 62, 64, 64, 67, 64, 62, 59, 57, 55];
+  const bars = [a, a, b, a, a, b, a, end];
+  const ticks = [0, 140, 240, 390, 620, 840, 970, 1100, 1230, 1370, 1600];
+  const roots = [40, 40, 36, 38, 40, 36, 38, 31];
+  return [
+    [
+      for (final (bar, notes) in bars.indexed)
+        for (final (i, pitch) in notes.indexed)
+          [bar * 1920 + ticks[i], ticks[i + 1] - ticks[i], pitch],
+    ],
+    [
+      for (final (bar, root) in roots.indexed)
+        for (var beat = 0; beat < 4; beat++)
+          [bar * 1920 + beat * 480 + 192, 264, beat == 3 ? root + 7 : root],
+    ],
+    [
+      for (final (bar, root) in roots.indexed)
+        for (final interval in [12, 19])
+          [bar * 1920 + 240, 360, root + interval],
+    ],
+  ];
 }
 
 /// One 15-second song is eight 4/4 bars: 32 beats at 480 ticks.

@@ -20,6 +20,7 @@ class PerformanceControls extends StatefulWidget {
   /// The forms offered up front; the rest wait behind ほかのつくり方.
   static const featured = [
     PerformanceMode.mad,
+    PerformanceMode.lyricMad,
     PerformanceMode.collect,
     PerformanceMode.window,
     PerformanceMode.natural,
@@ -29,6 +30,11 @@ class PerformanceControls extends StatefulWidget {
       'MAD（おすすめ）',
       Icons.graphic_eq_rounded,
       '声を1音ずつ歌わせて、連打・スクラッチ・分身で曲にする。',
+    ),
+    PerformanceMode.lyricMad: (
+      '6声・文字MV',
+      Icons.text_fields_rounded,
+      '声6つがおすすめ。端末内で日本語を認識し、読めないときは音の名前を表示。名前の編集で文字を指定できます。',
     ),
     PerformanceMode.collect: (
       'あつめる',
@@ -119,7 +125,11 @@ class _PerformanceControlsState extends State<PerformanceControls> {
                 ),
               ),
             ),
-            for (final (value, label) in const [(15, '15秒'), (30, '30秒・展開あり')])
+            for (final (value, label) in [
+              (15, '15秒'),
+              (30, '30秒・展開あり'),
+              if (mode == PerformanceMode.lyricMad) (39, '39秒・フル'),
+            ])
               _LengthPill(
                 label: label,
                 selected: seconds == value,
@@ -298,11 +308,7 @@ final class _WindowChipState extends State<_WindowChip> {
       widget.onSelected();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'ダウンロードできませんでした。${_model.value.message ?? ''}',
-          ),
-        ),
+        SnackBar(content: Text('ダウンロードできませんでした。${_model.value.message ?? ''}')),
       );
     }
   }

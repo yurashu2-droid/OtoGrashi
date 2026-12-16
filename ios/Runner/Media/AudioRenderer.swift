@@ -268,8 +268,9 @@ struct ArrangementPayload: Decodable, Equatable {
 
     guard schemaVersion == Self.supportedSchemaVersion,
       sampleRate == Self.sampleRate,
-      [Self.totalSamples, Self.maximumTotalSamples].contains(totalSamples),
-      ["natural", "mad", "collect", "window", "mosaic", "vinyl", "sampler", "voiceLead", "neonTune", "loopStation"].contains(performanceMode),
+      ([Self.totalSamples, Self.maximumTotalSamples].contains(totalSamples) ||
+        (performanceMode == "lyricMad" && totalSamples == 1_872_000)),
+      ["natural", "mad", "collect", "window", "mosaic", "vinyl", "sampler", "voiceLead", "neonTune", "loopStation", "lyricMad"].contains(performanceMode),
       templateVersion == 1,
       analysisVersion == 1,
       rendererVersion == 1,
@@ -515,7 +516,7 @@ struct AudioRenderer {
             }
             processed = try EverydayAudioDSP.renderStretched(leveled,
               count: event.durationSamples, targetMidiNote: note, stretch: stretch, refMidi: event.refMidi,
-              prepared: prepared,
+              prepared: prepared, pitchSteps: arrangement.performanceMode == "lyricMad" ? event.pitchSteps ?? [] : [],
               cancellationCheck: { try self.checkCancellation(cancellation) })
           } catch let error as AudioRenderError { throw error }
           catch { throw AudioRenderError.pitchProcessingFailed }
@@ -529,6 +530,9 @@ struct AudioRenderer {
             startSample: event.sourceStartSample, durationSamples: sourceDuration,
             trackRange: trackRange)
           processed = Self.motionRender(EverydayAudioDSP.matchLevel(samples), event: event)
+          if arrangement.performanceMode == "lyricMad" {
+            Self.shapeVoiceDrum(&processed, role: event.role)
+          }
           if cachedPitchSamples <= Self.maximumCachedPitchSamples - processed.count {
             musicalFragments[key] = processed
             cachedPitchSamples += processed.count
@@ -559,7 +563,7 @@ struct AudioRenderer {
             let shaped = try EverydayAudioDSP.render(leveled,
               count: event.durationSamples, targetMidiNote: event.targetMidiNote,
               reverse: event.isReversed, pitchSteps: event.pitchSteps ?? [],
-              hardTune: arrangement.performanceMode == "neonTune" || arrangement.performanceMode == "mad"
+              hardTune: arrangement.performanceMode == "lyricMad" || arrangement.performanceMode == "neonTune" || arrangement.performanceMode == "mad"
                 || arrangement.performanceMode == "collect" || arrangement.performanceMode == "window", prepared: prepared,
               cancellationCheck: { try self.checkCancellation(cancellation) })
             processed = event.targetMidiNote == nil && (event.pitchSteps?.isEmpty ?? true) && event.effectivePitchSemitones != 0
@@ -672,7 +676,17 @@ struct AudioRenderer {
     for effect in arrangement.masterEffects {
       Self.applyMaster(&mix, effect: effect)
     }
-    if accompanimentGain > 0 {
+    if arrangement.performanceMode == "lyricMad" {
+      // Keep the final spoken tag dry. Short room reflections before it are
+      // entirely derived from the mix, with no additional instruments.
+      let end = max(0, mix.count - 8 * 18_000)
+      for i in 2_112..<max(2_112, end) {
+        let reflections = mix[i - 1_008] * 0.09 + mix[i - 2_112] * 0.06
+        let fade = min(1, Float(end - i) / 2_400)
+        mix[i] += reflections * fade
+      }
+      for i in mix.indices { mix[i] = tanh(1.35 * mix[i]) }
+    } else if accompanimentGain > 0 {
       addAccompaniment(into: &mix)
     }
     try checkCancellation(cancellation)
@@ -871,6 +885,23 @@ struct AudioRenderer {
       for i in output.indices { output[i] *= exp(-Float(i) / (0.07 * 48_000)) }
     }
     return output
+  }
+
+  // Keep a little of the dry attack. The low vowel carries the kick,
+  // while the upper consonants become the snare and open hat.
+  private static func shapeVoiceDrum(_ samples: inout [Float], role: String?) {
+    let kick = role == "kick"
+    let hat = role == "hat"
+    let cutoff: Float = kick ? 185 : (hat ? 5_600 : 1_400)
+    let alpha = 1 - exp(-2 * Float.pi * cutoff / 48_000)
+    var low: Float = 0
+    for i in samples.indices {
+      let raw = samples[i]
+      low += alpha * (raw - low)
+      let band = kick ? low : raw - low
+      let attack = max(0, 1 - Float(i) / 1_440)
+      samples[i] = tanh(band * (hat ? 2.8 : 1.8) + raw * (0.18 + 0.32 * attack))
+    }
   }
 
   /// Chops a held sound into pieces per beat with short ramps.

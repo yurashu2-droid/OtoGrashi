@@ -282,7 +282,7 @@ final class VideoRendererTests: XCTestCase {
     let focused = ProcessInfo.processInfo.environment["OTO_PERFORMANCE_RENDER"] == "1"
     let directory = try evidenceDirectory()
     let modes = focused ? ["sampler", "voiceLead", "neonTune", "loopStation"] : fullChecks
-      ? ["mad", "collect", "mosaic", "vinyl", "sampler", "voiceLead", "neonTune", "loopStation"]
+      ? ["mad", "lyricMad", "collect", "mosaic", "vinyl", "sampler", "voiceLead", "neonTune", "loopStation"]
       : ["mad", "collect", "mosaic"]
     print("MAD_CHECK full=\(fullChecks) modes=\(modes)")
     for mode in modes {

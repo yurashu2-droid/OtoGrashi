@@ -51,6 +51,7 @@ void main() {
       if (mode == PerformanceMode.natural ||
           mode == PerformanceMode.loopStation ||
           mode == PerformanceMode.mad ||
+          mode == PerformanceMode.lyricMad ||
           mode == PerformanceMode.collect ||
           mode == PerformanceMode.window) {
         continue;

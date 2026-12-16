@@ -4,6 +4,9 @@ import 'arrangement.dart';
 import 'melody_template.dart';
 import 'worded_singing.dart';
 
+part 'solo_voice.dart';
+part 'lyric_mad.dart';
+
 /// A MAD made of the clips themselves: the melody is sung by the most tuneful
 /// clip one syllable at a time, a low clip plays bass, sharp attacks become a
 /// drum kit, and every clip still introduces itself in its own voice.
@@ -61,7 +64,13 @@ Arrangement arrangeMad({
     scoreNotes: score ?? melodyTemplate.scoreNotes,
     total: seconds * _sampleRate,
   );
-  if (collect) {
+  if (!collect &&
+      !window &&
+      score == null &&
+      audible.length == 1 &&
+      builder.canSingSolo(melodyTemplate)) {
+    builder.buildSolo(melodyTemplate);
+  } else if (collect) {
     builder.buildCollect();
   } else if (seconds == 30) {
     builder.buildLong();
@@ -374,6 +383,7 @@ class _MadBuilder {
     int? fadeOut,
     double? stretch,
     double? refMidi,
+    List<PitchStep> pitchSteps = const [],
   }) {
     if (start < 0 || start >= total) return 0;
     final clipLength = voice.end - voice.start;
@@ -416,6 +426,7 @@ class _MadBuilder {
         fades: EventFades(fadeInSamples: inFade, fadeOutSamples: outFade),
         partIndex: _parts[role] ?? 0,
         targetMidiNote: note?.clamp(24.0, 100.0).toDouble(),
+        pitchSteps: pitchSteps,
         reverse: reverse,
         treatment: switch (role) {
           'phrase' || 'echo' || 'backing' => SoundTreatment.phrase,
@@ -957,6 +968,7 @@ class _MadBuilder {
     required ArrangementStyle style,
     required MelodyTemplate melodyTemplate,
     PerformanceMode performanceMode = PerformanceMode.mad,
+    String? leadId,
   }) {
     // Stay inside the event budget: thin hats first, then stabs, then chops.
     for (final role in const ['hat', 'stab', 'echo', 'chop']) {
@@ -1004,7 +1016,7 @@ class _MadBuilder {
       songRoles: SongRoles(
         beat: kickVoice.id,
         bass: melodic ? bass.id : null,
-        melody: melodic ? lead.id : null,
+        melody: melodic ? (leadId ?? lead.id) : null,
       ),
       sourceAssetIds: clips.map((c) => c.assetId).toList(),
       unusableAssetIds: clips.where((c) => !c.isUsable).map((c) => c.assetId).toList(),

@@ -34,20 +34,31 @@ void main() {
       final long = tester.getRect(find.text('30秒・展開あり'));
       expect(short.center.dy, long.center.dy);
       expect(long.left, greaterThan(short.right));
-      // the four forms people reach for come first
-      expect(find.byType(ChoiceChip), findsNWidgets(4));
+      // the featured forms people reach for come first
+      expect(find.byType(ChoiceChip), findsNWidgets(5));
+      expect(find.text('39秒・フル'), findsNothing);
+      await tester.tap(find.text('6声・文字MV'));
+      await tester.pumpAndSettle();
+      expect(mode, PerformanceMode.lyricMad);
+      await tester.tap(find.text('39秒・フル'));
+      await tester.pumpAndSettle();
+      expect(seconds, 39);
       await tester.ensureVisible(find.text('MAD（おすすめ）'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('MAD（おすすめ）'));
       await tester.pumpAndSettle();
       expect(mode, PerformanceMode.mad);
+      expect(find.text('39秒・フル'), findsNothing);
       // the rest open from the end of the same sliding row
       await tester.ensureVisible(find.text('ほかのつくり方'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('ほかのつくり方'));
       await tester.pumpAndSettle();
       expect(find.text('ほかのつくり方'), findsNothing);
-      expect(find.byType(ChoiceChip), findsNWidgets(10));
+      expect(
+        find.byType(ChoiceChip),
+        findsNWidgets(PerformanceMode.values.length),
+      );
       await tester.ensureVisible(find.text('声レコード'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('声レコード'));

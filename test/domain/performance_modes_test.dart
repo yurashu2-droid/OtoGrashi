@@ -17,7 +17,7 @@ void main() {
     gestures.main,
   );
   test(
-    '56 mode/length/source-count combinations preserve the source clock',
+    'All mode/length/source-count combinations preserve the source clock',
     regression.main,
   );
   test('rhythm only never silently becomes a melody in performance mode', () {

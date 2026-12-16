@@ -30,9 +30,10 @@ struct MediaValidator {
     expectedOnsetSample: Int?,
     expectedVideoCueFrame: Int? = nil,
     expectedTotalSamples: Int = 720_000,
+    expectedFPS: Int = 30,
     cancellation: CancellationToken? = nil
   ) async throws -> MediaValidationReport {
-    guard [720_000, 1_440_000].contains(expectedTotalSamples) else {
+    guard [30, 60].contains(expectedFPS), [720_000, 1_440_000, 1_872_000].contains(expectedTotalSamples) else {
       throw VideoRenderError.unsupportedContract
     }
     try checkCancellation(cancellation)
@@ -88,7 +89,7 @@ struct MediaValidator {
     var frameTimestampsValid = true
     var compressedTimestamps: [CMTime] = []
     if !needsPixelDecode {
-      compressedTimestamps.reserveCapacity(expectedTotalSamples / 1_600)
+      compressedTimestamps.reserveCapacity(expectedTotalSamples / (48_000 / expectedFPS))
     }
     var cueScores: [(frame: Int, timeUs: Int64, score: Int)] = []
     while let sample = output.copyNextSampleBuffer() {
@@ -96,10 +97,10 @@ struct MediaValidator {
       guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
       let pts = CMSampleBufferGetPresentationTimeStamp(sample)
       if needsPixelDecode {
-        if CMTimeCompare(pts, CMTime(value: CMTimeValue(frames), timescale: 30)) != 0 {
+        if CMTimeCompare(pts, CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(expectedFPS))) != 0 {
           frameTimestampsValid = false
         }
-        if frames < 30, let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
+        if frames < expectedFPS, let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
           cueScores.append((
             frame: frames,
             timeUs: CMTimeConvertScale(
@@ -119,15 +120,15 @@ struct MediaValidator {
     if !needsPixelDecode {
       // Compressed H.264 packets may arrive in decode order (B-frames) and carry a constant
       // edit-list/CTTS start offset (e.g. +1..2 frames) that a decoder normally strips.
-      // Sort by PTS and verify strict 1/30s spacing relative to the first presentation timestamp.
+      // Sort by PTS and verify strict frame spacing relative to the first presentation timestamp.
       compressedTimestamps.sort { CMTimeCompare($0, $1) < 0 }
       if let origin = compressedTimestamps.first {
-        let maxEditListOffset = CMTime(value: 4, timescale: 30)
+        let maxEditListOffset = CMTime(value: 4, timescale: CMTimeScale(expectedFPS))
         if CMTimeCompare(origin, .zero) < 0 || CMTimeCompare(origin, maxEditListOffset) > 0 {
           frameTimestampsValid = false
         } else {
           for (index, pts) in compressedTimestamps.enumerated() {
-            let expected = CMTimeAdd(origin, CMTime(value: CMTimeValue(index), timescale: 30))
+            let expected = CMTimeAdd(origin, CMTime(value: CMTimeValue(index), timescale: CMTimeScale(expectedFPS)))
             if CMTimeCompare(pts, expected) != 0 {
               frameTimestampsValid = false
               break
@@ -168,7 +169,7 @@ struct MediaValidator {
       audioVideoDeltaUs: syncDelta
     )
     guard durationUs == Int64(expectedTotalSamples) * 1_000_000 / 48_000,
-      frames == expectedTotalSamples / 1_600,
+      frames == expectedTotalSamples / (48_000 / expectedFPS),
       width == expectedWidth,
       height == expectedHeight,
       audioDurationUs == Int64(expectedTotalSamples) * 1_000_000 / 48_000,

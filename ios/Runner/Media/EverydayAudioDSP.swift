@@ -250,10 +250,12 @@ enum EverydayAudioDSP {
   /// Consonants and breath are read at the same pace, untouched.
   static func renderStretched(_ source: [Float], count: Int, targetMidiNote: Double, stretch: Double,
                               refMidi: Double?, prepared: PreparedSource? = nil,
+                              pitchSteps: [NoteStep] = [],
                               cancellationCheck: (() throws -> Void)? = nil) throws -> [Float] {
     guard count > 0, count <= 1_440_000, !source.isEmpty, source.count <= 720_000,
       source.allSatisfy(\.isFinite), stretch.isFinite, (0.05...2).contains(stretch),
-      targetMidiNote.isFinite, (24...100).contains(targetMidiNote)
+      targetMidiNote.isFinite, (24...100).contains(targetMidiNote),
+      validSteps(pitchSteps, count: count)
     else { throw Failure.invalidInput }
     let frames: [Frame]
     if let prepared, prepared.dry.count == source.count, !prepared.frames.isEmpty {
@@ -268,6 +270,7 @@ enum EverydayAudioDSP {
     var norm = [Float](repeating: 0, count: count)
     var position = 0.0
     var mark: Double?
+    var stepIndex = 0
     while position < Double(count) {
       try cancellationCheck?()
       let centre = position * stretch
@@ -275,6 +278,13 @@ enum EverydayAudioDSP {
       if let pitch = frames[frame].pitch, centre < Double(source.count) {
         let sourcePeriod = Double(sampleRate) / pitch.hertz
         var note = targetMidiNote
+        if !pitchSteps.isEmpty {
+          let t = Int(position)
+          while stepIndex + 1 < pitchSteps.count && pitchSteps[stepIndex + 1].offsetSamples <= t {
+            stepIndex += 1
+          }
+          note = noteAt(t, steps: pitchSteps, index: stepIndex, transition: 48)
+        }
         if let refMidi {
           // The written intervals remain intact; retain one fifth of the
           // source syllable's own inflection around its reference pitch.

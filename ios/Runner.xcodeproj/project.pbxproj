@@ -16,6 +16,8 @@
 		A50000150000000000000015 /* NativePCMReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000160000000000000016 /* NativePCMReader.swift */; };
 		A60000010000000000000001 /* VideoRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000020000000000000002 /* VideoRendererTests.swift */; };
 		A60000030000000000000003 /* VideoRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000040000000000000004 /* VideoRenderer.swift */; };
+		B6F2B3030000000000000003 /* LocalLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F2B3040000000000000004 /* LocalLyrics.swift */; };
+		B6F2B3130000000000000003 /* LyricDirector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F2B3140000000000000004 /* LyricDirector.swift */; };
 		A60000050000000000000005 /* MediaValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000060000000000000006 /* MediaValidator.swift */; };
 		A60000070000000000000007 /* MediaPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000080000000000000008 /* MediaPlugin.swift */; };
 		A70000010000000000000001 /* CaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000020000000000000002 /* CaptureService.swift */; };
@@ -66,6 +68,8 @@
 		A50000160000000000000016 /* NativePCMReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePCMReader.swift; sourceTree = "<group>"; };
 		A60000020000000000000002 /* VideoRendererTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoRendererTests.swift; sourceTree = "<group>"; };
 		A60000040000000000000004 /* VideoRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoRenderer.swift; sourceTree = "<group>"; };
+		B6F2B3040000000000000004 /* LocalLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalLyrics.swift; sourceTree = "<group>"; };
+		B6F2B3140000000000000004 /* LyricDirector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricDirector.swift; sourceTree = "<group>"; };
 		A60000060000000000000006 /* MediaValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaValidator.swift; sourceTree = "<group>"; };
 		A60000080000000000000008 /* MediaPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPlugin.swift; sourceTree = "<group>"; };
 		A70000020000000000000002 /* CaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureService.swift; sourceTree = "<group>"; };
@@ -123,6 +127,8 @@
 				A50000140000000000000014 /* JobRegistry.swift */,
 				A50000160000000000000016 /* NativePCMReader.swift */,
 				A60000040000000000000004 /* VideoRenderer.swift */,
+				B6F2B3040000000000000004 /* LocalLyrics.swift */,
+				B6F2B3140000000000000004 /* LyricDirector.swift */,
 				A60000060000000000000006 /* MediaValidator.swift */,
 				A60000080000000000000008 /* MediaPlugin.swift */,
 				A90000040000000000000004 /* WindowRenderer.swift */,
@@ -342,6 +348,8 @@
 				A50000130000000000000013 /* JobRegistry.swift in Sources */,
 				A50000150000000000000015 /* NativePCMReader.swift in Sources */,
 				A60000030000000000000003 /* VideoRenderer.swift in Sources */,
+				B6F2B3030000000000000003 /* LocalLyrics.swift in Sources */,
+				B6F2B3130000000000000003 /* LyricDirector.swift in Sources */,
 				A60000050000000000000005 /* MediaValidator.swift in Sources */,
 				A60000070000000000000007 /* MediaPlugin.swift in Sources */,
 				A90000030000000000000003 /* WindowRenderer.swift in Sources */,

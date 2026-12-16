@@ -85,7 +85,8 @@ final class _SongRoleSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isMidiScore = state.melody.isMidiScore;
+    final isLyric = state.performanceMode == PerformanceMode.lyricMad;
+    final isMidiScore = !isLyric && state.melody.isMidiScore;
     final arrangement = state.project?.arrangement;
     final roles =
         arrangement != null &&
@@ -118,7 +119,13 @@ final class _SongRoleSummary extends StatelessWidget {
             runSpacing: 6,
             children: [
               for (final entry
-                  in (isMidiScore
+                  in (isLyric
+                          ? <String, Object?>{
+                              '歌': roles['melody'],
+                              'ベース': roles['bass'],
+                              'キック': roles['beat'],
+                            }
+                          : isMidiScore
                           ? <String, Object?>{
                               'メロディ': roles['melody'],
                               'ベース': roles['bass'],
@@ -1406,7 +1413,13 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
           initialValue: draft,
           autofocus: true,
           maxLength: 40,
-          decoration: const InputDecoration(hintText: '例：友だちのわっ！'),
+          decoration: InputDecoration(
+            hintText: '例：友だちのわっ！',
+            helperText: widget.controller.state.performanceMode == PerformanceMode.lyricMad
+                ? 'この声の文字を指定します（動画には先頭20文字まで）'
+                : null,
+            helperMaxLines: 2,
+          ),
           onChanged: (value) => draft = value,
           onFieldSubmitted: (_) => Navigator.pop(dialogContext, draft),
         ),
@@ -1460,38 +1473,61 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
             const SizedBox(height: 18),
             const _SectionLabel('曲'),
             const SizedBox(height: 8),
-            // one sliding row, so the list of songs never pushes the page down
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              clipBehavior: Clip.none,
-              child: Row(
+            if (state.performanceMode == PerformanceMode.lyricMad)
+              Wrap(
+                spacing: 6,
                 children: [
-                  // a song from outside the app comes first, under its own name
-                  if (state.song case final song?)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: _PillChoice(
-                        label: song.title,
-                        tooltip: MelodyTemplate.imported.description,
-                        selected: state.melody == MelodyTemplate.imported,
-                        onTap: () => widget.controller.selectMelody(
-                          MelodyTemplate.imported,
+                  _PillChoice(
+                    label: 'ニゲロ！マッテ！',
+                    tooltip: '声の掛け合いから転調する専用曲',
+                    selected: state.melody != MelodyTemplate.none,
+                    onTap: () {
+                      if (state.melody == MelodyTemplate.none) {
+                        widget.controller.selectMelody(MelodyTemplate.voicePop);
+                      }
+                    },
+                  ),
+                  _PillChoice(
+                    label: MelodyTemplate.none.label,
+                    tooltip: MelodyTemplate.none.description,
+                    selected: state.melody == MelodyTemplate.none,
+                    onTap: () => widget.controller.selectMelody(MelodyTemplate.none),
+                  ),
+                ],
+              )
+            else
+              // one sliding row, so the list of songs never pushes the page down
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                clipBehavior: Clip.none,
+                child: Row(
+                  children: [
+                    // a song from outside the app comes first, under its own name
+                    if (state.song case final song?)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: _PillChoice(
+                          label: song.title,
+                          tooltip: MelodyTemplate.imported.description,
+                          selected: state.melody == MelodyTemplate.imported,
+                          onTap: () => widget.controller.selectMelody(
+                            MelodyTemplate.imported,
+                          ),
                         ),
                       ),
-                    ),
-                  for (final melody in melodyChoices)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: _PillChoice(
-                        label: melody.label,
-                        tooltip: melody.description,
-                        selected: state.melody == melody,
-                        onTap: () => widget.controller.selectMelody(melody),
+                    for (final melody in melodyChoices)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: _PillChoice(
+                          label: melody.label,
+                          tooltip: melody.description,
+                          selected: state.melody == melody,
+                          onTap: () => widget.controller.selectMelody(melody),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
             const SizedBox(height: 6),
             Text(
               _songDescription(state),
@@ -1507,6 +1543,7 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
             // change nothing there, so it is not offered
             if (!const {
               PerformanceMode.mad,
+              PerformanceMode.lyricMad,
               PerformanceMode.collect,
               PerformanceMode.window,
             }.contains(state.performanceMode)) ...[
@@ -1647,6 +1684,20 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
 
   /// One line under the songs: what the chosen one is, or whose it is.
   String _songDescription(CreationState state) {
+    if (state.performanceMode == PerformanceMode.lyricMad) {
+      return state.melody == MelodyTemplate.none
+          ? '原声を刻んでリズムと文字を合わせます。'
+          : '声だけで歌・ベース・ドラムを作ります。15秒はサビ、39秒はイントロから。';
+    }
+    if (state.performanceMode == PerformanceMode.mad &&
+        state.clips.length == 1) {
+      if (state.melody == MelodyTemplate.fate) {
+        return '短いセリフがおすすめ。声を3回刻んで、原声と歌声を交互に。';
+      }
+      if (state.melody == MelodyTemplate.voicePop) {
+        return 'ひとことをそのまま聴かせてから、歌と合いの手に。';
+      }
+    }
     final song = state.song;
     if (state.melody != MelodyTemplate.imported || song == null) {
       return state.melody.description;

@@ -42,6 +42,12 @@ struct ClipCropPayload: Decodable {
   let crop: NormalizedCropPayload
 }
 
+struct LyricCuePayload: Decodable {
+  let eventIndex: Int
+  let text: String
+  let offsets: [Int]
+}
+
 struct VideoCaptionPayload: Decodable {
   let text: String
   let x: Double
@@ -72,6 +78,7 @@ struct VideoRecipePayload: Decodable {
   let layout: VideoLayoutPayload
   let clipCrops: [ClipCropPayload]
   let captions: [VideoCaptionPayload]
+  let lyrics: [LyricCuePayload]
   let events: [VideoSceneEventPayload]
   let effects: VideoEffectsPayload
   let clipNames: [String: String]
@@ -79,7 +86,7 @@ struct VideoRecipePayload: Decodable {
   let ownerName: String?
 
   private enum CodingKeys: String, CodingKey {
-    case schemaVersion, totalSamples, layout, clipCrops, captions, events, effects, clipNames, ownerName
+    case schemaVersion, totalSamples, layout, clipCrops, captions, lyrics, events, effects, clipNames, ownerName
   }
 
   init(from decoder: Decoder) throws {
@@ -93,6 +100,9 @@ struct VideoRecipePayload: Decodable {
     captions = try Self.decodeBounded(
       VideoCaptionPayload.self, from: container, forKey: .captions, maximum: 12
     )
+    lyrics = container.contains(.lyrics) ? try Self.decodeBounded(
+      LyricCuePayload.self, from: container, forKey: .lyrics, maximum: 128
+    ) : []
     events = try Self.decodeBounded(
       VideoSceneEventPayload.self, from: container, forKey: .events,
       maximum: ArrangementPayload.maximumEvents * 2 + 1
@@ -102,7 +112,7 @@ struct VideoRecipePayload: Decodable {
     clipNames = try container.decodeIfPresent([String: String].self, forKey: .clipNames) ?? [:]
     ownerName = try container.decodeIfPresent(String.self, forKey: .ownerName)
     let cropIds = clipCrops.map(\.assetId)
-    guard schemaVersion == 1, [720_000, 1_440_000].contains(totalSamples),
+    guard schemaVersion == 1, [720_000, 1_440_000, 1_872_000].contains(totalSamples),
       (1...6).contains(clipCrops.count),
       captions.count <= 12,
       events.count <= ArrangementPayload.maximumEvents * 2 + 1,
@@ -173,6 +183,7 @@ struct VideoRenderRequestPayload: Decodable {
   let arrangement: ArrangementPayload
   let video: VideoRecipePayload
   let quality: RenderQualityPayload
+  var videoFPS: Int { arrangement.performanceMode == "lyricMad" && quality == .full ? 60 : 30 }
 
   private enum CodingKeys: String, CodingKey {
     case schemaVersion, operationId, projectId, revision, arrangement, video, quality
@@ -285,7 +296,11 @@ struct VideoRenderer {
     cancellation: CancellationToken
   ) async throws -> VideoRenderReport {
     try checkCancellation(cancellation)
-    let outputFrames = request.arrangement.totalSamples / 1_600
+    let fps = request.videoFPS
+    let samplesPerFrame = 48_000 / fps
+    let outputFrames = request.arrangement.totalSamples / samplesPerFrame
+    let lyrics = request.arrangement.performanceMode == "lyricMad"
+      ? try LyricDirector(request) : nil
     let requiredIds = Set(request.arrangement.videoEvents.map(\.assetId))
       .union(request.video.events.flatMap(\.assetIds))
     guard requiredIds.allSatisfy({ assets[$0] != nil }) else {
@@ -319,7 +334,7 @@ struct VideoRenderer {
     videoRenderDiagnostic("VIDEO_STAGE audio_and_providers_complete count=\(providers.count) elapsed_ms=\(prepElapsedMs)")
     try checkCancellation(cancellation)
     let waveformPeaks: [CGFloat]
-    if request.video.layout == .buildUp || request.arrangement.performanceMode != "natural" {
+    if lyrics == nil && (request.video.layout == .buildUp || request.arrangement.performanceMode != "natural") {
       waveformPeaks = (try? Self.waveformPeaks(from: audioURL)) ?? []
     } else {
       waveformPeaks = []
@@ -344,9 +359,9 @@ struct VideoRenderer {
         AVVideoWidthKey: dimensions.width,
         AVVideoHeightKey: dimensions.height,
         AVVideoCompressionPropertiesKey: [
-          AVVideoAverageBitRateKey: request.quality == .full ? 8_000_000 : 900_000,
-          AVVideoExpectedSourceFrameRateKey: Self.framesPerSecond,
-          AVVideoMaxKeyFrameIntervalKey: Self.framesPerSecond,
+          AVVideoAverageBitRateKey: request.quality == .full ? (fps == 60 ? 14_000_000 : 8_000_000) : 900_000,
+          AVVideoExpectedSourceFrameRateKey: fps,
+          AVVideoMaxKeyFrameIntervalKey: fps,
         ],
         AVVideoColorPropertiesKey: [
           AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
@@ -446,7 +461,15 @@ struct VideoRenderer {
           let buffer = optionalBuffer
         else { throw VideoRenderError.writerFailed }
         try await withTaskCancellationHandler(operation: {
-          if let mad {
+          if let lyrics {
+            let sample = frame * samplesPerFrame
+            let shot = lyrics.shot(at: sample)
+            let image = try await madImage(shot.event, sample, request: request, providers: providers)
+            try lyrics.draw(shot, sample: sample, image: image, into: buffer, context: context)
+            try drawCaptions(request.video.captions.filter {
+              sample >= $0.destinationStartSample && sample < $0.destinationStartSample + $0.durationSamples
+            }, into: buffer, width: dimensions.width, height: dimensions.height)
+          } else if let mad {
             try await mad.draw(frame: frame, width: dimensions.width, height: dimensions.height,
               into: buffer, context: context) { event, sample in
               try await madImage(event, sample, request: request, providers: providers)
@@ -471,7 +494,7 @@ struct VideoRenderer {
         })
         guard adaptor.append(
           buffer,
-          withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)
+          withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
         ) else {
           videoRenderDiagnostic(
             "VIDEO_STAGE append_failed role=video index=\(frame) \(writerDiagnosticState(writer, videoInput: videoInput, audioInput: audioInput))"
@@ -479,10 +502,10 @@ struct VideoRenderer {
           throw VideoRenderError.writerFailed
         }
         writerProgress.markProgress()
-        if frame == 0 || frame % 30 == 0 || frame == outputFrames - 1 {
+        if frame == 0 || frame % fps == 0 || frame == outputFrames - 1 {
           progress?("video", 0.5 + 0.43 * Double(frame + 1) / Double(outputFrames))
           videoRenderDiagnostic(
-            "VIDEO_STAGE video_frame frame=\(frame) pts=\(CMTime(value: CMTimeValue(frame), timescale: 30))"
+            "VIDEO_STAGE video_frame frame=\(frame) pts=\(CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps)))"
           )
         }
         if frame == 0 { videoRenderDiagnostic("VIDEO_STAGE first_video_append") }

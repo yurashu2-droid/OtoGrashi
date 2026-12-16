@@ -34,6 +34,66 @@ AnalyzedClip _clip(int i, {bool voiced = true, double? register, double? purity}
 );
 
 void main() {
+  test('a pure vowel in a varied sentence still gets the three opening hits', () {
+    final clip = AnalyzedClip.fromJson({
+      ..._clip(0, purity: .92).toJson(),
+      'voicedRuns': [
+        for (final at in [9600, 24000, 72000, 84000])
+          {'startSample': at, 'durationSamples': 9600},
+      ],
+    });
+    final a = arrange(
+      clips: [clip],
+      style: ArrangementStyle.lively,
+      seed: 12,
+      melodyTemplate: MelodyTemplate.fate,
+      performanceMode: PerformanceMode.mad,
+    );
+    expect(a.events.first.destinationStartSample, Arrangement.beatSamples ~/ 2);
+    expect(a.events.first.role, 'chop');
+  });
+
+  test('solo speech alternates intact lines with the Fifth or pop replies', () {
+    final clip = _clip(0);
+    for (final song in [MelodyTemplate.fate, MelodyTemplate.voicePop]) {
+      for (final seconds in [15, 30]) {
+        final a = arrange(
+          clips: [clip],
+          style: ArrangementStyle.lively,
+          seed: 3,
+          melodyTemplate: song,
+          performanceMode: PerformanceMode.mad,
+          durationSeconds: seconds,
+        );
+        expect(Arrangement.fromJson(a.toJson()).toJson(), a.toJson());
+        expect(a.events.length, lessThanOrEqualTo(Arrangement.maxEvents));
+        for (final e in a.events) {
+          expect(e.sourceStartSample, greaterThanOrEqualTo(clip.sourceStartSample));
+          expect(e.sourceStartSample + e.effectiveSourceDurationSamples,
+              lessThanOrEqualTo(clip.sourceStartSample + clip.durationSamples));
+        }
+        final sung = a.events.where((e) => e.pitchSteps.isNotEmpty);
+        expect(sung, isNotEmpty);
+        for (final e in sung) {
+          expect(e.effectiveSourceDurationSamples, e.durationSamples);
+          expect(e.pitchSteps.last.offsetSamples + e.pitchSteps.last.durationSamples,
+              e.durationSamples);
+        }
+        expect(a.events.any((e) => e.role == 'phrase' && e.durationSamples >= 48000), isTrue);
+        if (song == MelodyTemplate.fate) {
+          final hits = a.events.where((e) => e.role == 'chop').take(3);
+          expect(hits.map((e) => e.destinationStartSample), [11250, 22500, 33750]);
+          expect(hits.map((e) => e.sourceStartSample).toSet(), {9600});
+          expect(a.events.any((e) => (e.stretch ?? 1) < 1), isTrue);
+        } else {
+          expect(a.events.first.role, 'phrase');
+          expect(sung.first.pitchSteps.length, greaterThanOrEqualTo(10));
+          expect(a.events.any((e) => e.role == 'echo'), isTrue);
+        }
+      }
+    }
+  });
+
   test('MAD arrangements stay inside the contract for every shape', () {
     for (final count in [1, 2, 3, 6]) {
       final clips = [for (var i = 0; i < count; i++) _clip(i, voiced: i != 2)];

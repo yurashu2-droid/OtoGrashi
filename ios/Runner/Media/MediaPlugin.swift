@@ -322,6 +322,20 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
           succeed(result, value: try playback.state(viewId: viewId))
         }
       } catch { fail(result, error: error) }
+    case "transcribeVoice":
+      Task.detached { [self] in
+        do {
+          guard let args = call.arguments as? [String: Any],
+            let relativePath = args["relativePath"] as? String,
+            let start = args["startSample"] as? Int,
+            let count = args["durationSamples"] as? Int,
+            start >= 0, (1...720_000).contains(count), start <= Int.max - count
+          else { throw CaptureServiceError.invalidMedia }
+          let url = try store.resolve(relativePath: relativePath)
+          let words = try await LocalLyrics.recognize(url: url, start: start, count: count)
+          succeed(result, value: words)
+        } catch { fail(result, error: error) }
+      }
     case "analyze":
       complete(result) {
         let request = try self.decode(MediaAnalysisRequest.self, call.arguments)
@@ -485,6 +499,7 @@ final class MediaPlugin: NSObject, FlutterPlugin, ASWebAuthenticationPresentatio
         let validation = try await MediaValidator().validate(
           url: output, expectedWidth: dimensions.width, expectedHeight: dimensions.height,
           expectedOnsetSample: nil, expectedTotalSamples: request.arrangement.totalSamples,
+          expectedFPS: request.videoFPS,
           cancellation: attempt
         )
         // Expiration can race with the last validator check.

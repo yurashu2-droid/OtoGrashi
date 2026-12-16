@@ -454,9 +454,13 @@ Arrangement arrangeEveryday({
       ),
     );
   }
+  final scoreKey = melodyTemplate.scoreId ?? switch (melodyTemplate) {
+    MelodyTemplate.voicePop => 'voice-pop',
+    _ => score == null ? 'image-3part' : 'imported',
+  };
   return Arrangement(
     templateId: midi
-        ? 'score-${melodyTemplate.scoreId ?? (score == null ? 'image-3part' : 'imported')}-128bpm-8bar'
+        ? 'score-$scoreKey-128bpm-8bar'
         : 'everyday-${style.name}-${melodyTemplate.name}-v3',
     templateVersion: 1,
     analysisVersion: 1,

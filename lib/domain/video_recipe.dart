@@ -1,4 +1,5 @@
 import 'arrangement.dart';
+import 'lyric_cue.dart';
 import 'melody_template.dart';
 
 enum VideoLayout { buildUp, stacked, sequentialFocus, photoDump }
@@ -122,11 +123,14 @@ final class VideoRecipe {
     this.effects = VideoEffects.none,
     this.totalSamples = 720000,
     this.ownerName,
-  }) : clipCrops = List<ClipCrop>.unmodifiable(clipCrops),
+    List<LyricCue> lyrics = const [],
+  }) : lyrics = List.unmodifiable(lyrics),
+       clipCrops = List<ClipCrop>.unmodifiable(clipCrops),
        captions = List<VideoCaption>.unmodifiable(captions),
        events = List<VideoSceneEvent>.unmodifiable(events),
        clipNames = Map<String, String>.unmodifiable(clipNames) {
-    if (!const [720000, 1440000].contains(totalSamples) ||
+    if (!const [720000, 1440000, 1872000].contains(totalSamples) ||
+        lyrics.length > 128 ||
         clipCrops.length > 6 ||
         captions.length > 12 ||
         events.length > maxScenes) {
@@ -193,6 +197,9 @@ final class VideoRecipe {
   factory VideoRecipe.fromArrangement({
     required Arrangement arrangement,
     required VideoLayout layout,
+    Map<String, List<SpokenWord>> words = const {},
+    Map<String, String> labels = const {},
+    List<AnalyzedClip> analyses = const [],
   }) {
     final ids = arrangement.sourceAssetIds;
     if (ids.isEmpty || ids.length > 6) {
@@ -218,6 +225,9 @@ final class VideoRecipe {
     return VideoRecipe(
       layout: layout,
       totalSamples: arrangement.totalSamples,
+      lyrics: arrangement.performanceMode == PerformanceMode.lyricMad
+          ? lyricCues(arrangement, words, labels, analyses)
+          : const [],
       clipCrops: ids
           .map((id) => ClipCrop(assetId: id, crop: NormalizedCrop.fullFrame))
           .toList(),
@@ -245,7 +255,9 @@ final class VideoRecipe {
       final cropValues = json['clipCrops'] as List<Object?>;
       final captionValues = json['captions'] as List<Object?>;
       final eventValues = json['events'] as List<Object?>;
-      if (cropValues.length > 6 ||
+      final cues = json['lyrics'] as List<Object?>? ?? const [];
+      if (cues.length > 128 ||
+          cropValues.length > 6 ||
           captionValues.length > 12 ||
           eventValues.length > maxScenes) {
         throw const MediaContractException(
@@ -256,6 +268,9 @@ final class VideoRecipe {
       return VideoRecipe(
         layout: VideoLayout.values.byName(json['layout'] as String),
         totalSamples: json['totalSamples'] as int? ?? 720000,
+        lyrics: [
+          for (final cue in cues) LyricCue.fromJson((cue as Map).cast()),
+        ],
         clipCrops: cropValues
             .map(
               (value) =>
@@ -301,6 +316,7 @@ final class VideoRecipe {
   final int totalSamples;
   final List<ClipCrop> clipCrops;
   final List<VideoCaption> captions;
+  final List<LyricCue> lyrics;
   final List<VideoSceneEvent> events;
   final Map<String, String> clipNames;
   final VideoEffects effects;
@@ -309,7 +325,7 @@ final class VideoRecipe {
   final String? ownerName;
 
   static int nearestFrameForSample(int sample) {
-    if (sample < 0 || sample > 1440000) {
+    if (sample < 0 || sample > 1872000) {
       throw const MediaContractException('Video sample is out of range.');
     }
     return (sample * framesPerSecond + 24000) ~/ 48000;
@@ -322,6 +338,7 @@ final class VideoRecipe {
     'clipCrops': clipCrops.map((value) => value.toJson()).toList(),
     'captions': captions.map((value) => value.toJson()).toList(),
     'events': events.map((value) => value.toJson()).toList(),
+    if (lyrics.isNotEmpty) 'lyrics': lyrics.map((cue) => cue.toJson()).toList(),
     'clipNames': clipNames,
     'effects': effects.toJson(),
     if (ownerName != null) 'ownerName': ownerName,
