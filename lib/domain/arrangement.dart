@@ -127,6 +127,7 @@ final class SoundEvent {
   final int sourceStartSample;
   final int destinationStartSample;
   final int durationSamples;
+  int get destinationEndSample => destinationStartSample + durationSamples;
   final double gain;
   final EventFades fades;
   final int partIndex;
@@ -692,6 +693,11 @@ final class Arrangement {
   final List<MasterEffect> masterEffects;
   final List<SongSection> sections;
   final String? songTitle;
+
+  /// 文字MV over the song the person chose, as a MAD sings it. Without this
+  /// the mode plays the piece written for it (and so do older projects).
+  static const chosenSongPrefix = 'lyricSong-';
+  bool get playsChosenSong => templateId.startsWith(chosenSongPrefix);
 
   Map<String, Object?> toJson() => {
     'schemaVersion': schemaVersion,

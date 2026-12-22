@@ -224,6 +224,11 @@ struct ArrangementPayload: Decodable, Equatable {
     case masterEffects, sections, songTitle
   }
 
+  /// 文字MV sings the chosen song exactly as MAD does; only its own piece has
+  /// a sound of its own.
+  var playsChosenSong: Bool { templateId.hasPrefix("lyricSong-") }
+  var isLyricPiece: Bool { performanceMode == "lyricMad" && !playsChosenSong }
+
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
@@ -516,7 +521,7 @@ struct AudioRenderer {
             }
             processed = try EverydayAudioDSP.renderStretched(leveled,
               count: event.durationSamples, targetMidiNote: note, stretch: stretch, refMidi: event.refMidi,
-              prepared: prepared, pitchSteps: arrangement.performanceMode == "lyricMad" ? event.pitchSteps ?? [] : [],
+              prepared: prepared, pitchSteps: arrangement.isLyricPiece ? event.pitchSteps ?? [] : [],
               cancellationCheck: { try self.checkCancellation(cancellation) })
           } catch let error as AudioRenderError { throw error }
           catch { throw AudioRenderError.pitchProcessingFailed }
@@ -530,7 +535,7 @@ struct AudioRenderer {
             startSample: event.sourceStartSample, durationSamples: sourceDuration,
             trackRange: trackRange)
           processed = Self.motionRender(EverydayAudioDSP.matchLevel(samples), event: event)
-          if arrangement.performanceMode == "lyricMad" {
+          if arrangement.isLyricPiece {
             Self.shapeVoiceDrum(&processed, role: event.role)
           }
           if cachedPitchSamples <= Self.maximumCachedPitchSamples - processed.count {
@@ -676,7 +681,7 @@ struct AudioRenderer {
     for effect in arrangement.masterEffects {
       Self.applyMaster(&mix, effect: effect)
     }
-    if arrangement.performanceMode == "lyricMad" {
+    if arrangement.isLyricPiece {
       // Keep the final spoken tag dry. Short room reflections before it are
       // entirely derived from the mix, with no additional instruments.
       let end = max(0, mix.count - 8 * 18_000)

@@ -85,11 +85,19 @@ final class CreationState {
   /// The name of the chosen song, as shown to the person.
   String get songLabel =>
       performanceMode == PerformanceMode.lyricMad &&
-          melody != MelodyTemplate.none
-      ? 'ニゲロ！マッテ！'
+          melody == MelodyTemplate.voicePop
+      ? lyricPieceTitle
       : melody == MelodyTemplate.imported
       ? song?.title ?? melody.label
       : melody.label;
+
+  /// The piece 文字MV plays in place of こえポップ.
+  static const lyricPieceTitle = 'ニゲロ！マッテ！';
+
+  /// That piece, and its beat alone, also run at their full 39 seconds.
+  bool get hasFullLength => _full(performanceMode, melody);
+  static bool _full(PerformanceMode mode, MelodyTemplate melody) =>
+      mode == PerformanceMode.lyricMad && !melody.singsAsLyrics;
 
   CreationState copyWith({
     CreationPhase? phase,
@@ -125,7 +133,15 @@ final class CreationState {
     compareOriginal: compareOriginal ?? this.compareOriginal,
     seed: seed ?? this.seed,
     performanceMode: performanceMode ?? this.performanceMode,
-    durationSeconds: durationSeconds ?? this.durationSeconds,
+    durationSeconds: switch (durationSeconds ?? this.durationSeconds) {
+      39
+          when !_full(
+            performanceMode ?? this.performanceMode,
+            melody ?? this.melody,
+          ) =>
+        15,
+      final seconds => seconds,
+    },
     preview: clearPreview ? null : preview ?? this.preview,
     error: clearError ? null : error ?? this.error,
     relayPending: relayPending ?? this.relayPending,
@@ -514,10 +530,19 @@ final class CreationController extends ChangeNotifier {
             (value) => value.name == project.arrangement['style'],
             orElse: () => ArrangementStyle.sparse,
           ),
-          melody: MelodyTemplate.values.firstWhere(
+          melody: switch (MelodyTemplate.values.firstWhere(
             (value) => value.name == project.arrangement['melodyTemplate'],
             orElse: () => unmade ? defaultMelody : MelodyTemplate.none,
-          ),
+          )) {
+            // made when 文字MV had one piece, whatever song was chosen
+            final melody
+                when melody.singsAsLyrics &&
+                    '${project.arrangement['templateId']}'.startsWith(
+                      '${PerformanceMode.lyricMad.name}-',
+                    ) =>
+              MelodyTemplate.voicePop,
+            final melody => melody,
+          },
           layout: VideoLayout.values.firstWhere(
             (value) => value.name == project.videoRecipe['layout'],
             orElse: () => VideoLayout.buildUp,
@@ -592,19 +617,18 @@ final class CreationController extends ChangeNotifier {
     _previewRenderTimer?.cancel();
     _set(_state.copyWith(phase: CreationPhase.rendering, clearError: true));
     _render.open(project);
-    _render.generate(RenderQuality.preview);
+    if (_state.performanceMode == PerformanceMode.lyricMad) {
+      // a name is what the sound says here, so the words are laid out again
+      unawaited(_requestArrangement(style: _state.style, seed: _state.seed));
+    } else {
+      _render.generate(RenderQuality.preview);
+    }
   }
 
   void selectPerformance(PerformanceMode mode) {
     if (_disposed || mode == _state.performanceMode) return;
-    final seconds =
-        mode != PerformanceMode.lyricMad && _state.durationSeconds == 39
-        ? 15
-        : _state.durationSeconds;
     if (_holdChoices) {
-      return _holdChoice(
-        _state.copyWith(performanceMode: mode, durationSeconds: seconds),
-      );
+      return _holdChoice(_state.copyWith(performanceMode: mode));
     }
     final regenerate =
         _state.phase != CreationPhase.collecting &&
@@ -617,7 +641,6 @@ final class CreationController extends ChangeNotifier {
     _set(
       _state.copyWith(
         performanceMode: mode,
-        durationSeconds: seconds,
         compareOriginal: false,
         phase: regenerate ? CreationPhase.preparing : _state.phase,
         clearPreview: regenerate,
@@ -639,8 +662,7 @@ final class CreationController extends ChangeNotifier {
   void selectDuration(int seconds) {
     if (_disposed ||
         (!const [15, 30].contains(seconds) &&
-            !(seconds == 39 &&
-                _state.performanceMode == PerformanceMode.lyricMad)) ||
+            !(seconds == 39 && _state.hasFullLength)) ||
         seconds == _state.durationSeconds) {
       return;
     }
@@ -993,12 +1015,12 @@ final class CreationController extends ChangeNotifier {
       // the project keeps its own copy of a song from outside the app
       if (song != null) arrangementJson['customSong'] = song.toJson();
       final words = <String, List<SpokenWord>>{};
+      final names = project.videoRecipe['clipNames'];
       final VoiceTranscriber? transcriber = media is VoiceTranscriber
           ? media as VoiceTranscriber
           : null;
       if (arrangement.performanceMode == PerformanceMode.lyricMad &&
           transcriber != null) {
-        final names = project.videoRecipe['clipNames'];
         for (final (i, analysis) in analyses.indexed) {
           final id = analysis.assetId;
           if (!analysis.isUsable || (names is Map && names.containsKey(id))) {
@@ -1029,7 +1051,11 @@ final class CreationController extends ChangeNotifier {
       if (_disposed || version != _requestVersion) return;
       final recipe = VideoRecipe.fromArrangement(
         words: words,
-        labels: {for (final clip in _state.clips) clip.id: clip.label},
+        labels: {
+          for (final clip in _state.clips)
+            if (clip.isNamed || (names is Map && names.containsKey(clip.id)))
+              clip.id: clip.label,
+        },
         analyses: analyses,
         arrangement: arrangement,
         layout: _state.layout,

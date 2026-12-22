@@ -763,9 +763,10 @@ void main() {
     addTearDown(controller.dispose);
     await controller.startDemo();
     controller.beginChoosing();
-    controller.selectMelody(MelodyTemplate.fate);
+    controller.selectMelody(MelodyTemplate.voicePop);
     controller.selectPerformance(PerformanceMode.lyricMad);
     controller.selectDuration(39);
+    expect(controller.state.durationSeconds, 39);
     expect(controller.state.songLabel, 'ニゲロ！マッテ！');
     expect(media.transcriptions, 0);
     await controller.createPreview();
@@ -775,14 +776,64 @@ void main() {
     expect(video.totalSamples, 1872000);
     expect(video.lyrics.first.text, 'こんにちは');
     expect(video.lyrics, hasLength(60));
+    // any other song is written out the same way, but has no 39 seconds
+    controller.reviseSong();
+    controller.selectMelody(MelodyTemplate.odeToJoy);
+    expect(controller.state.durationSeconds, 15);
+    expect(controller.state.songLabel, MelodyTemplate.odeToJoy.label);
+    controller.selectDuration(39);
+    expect(controller.state.durationSeconds, 15);
+    await controller.createPreview();
+    await Future<void>.delayed(Duration.zero);
+    expect(media.transcriptions, 6);
+    final sung = media.renderRequests.last;
+    expect(sung.arrangement.playsChosenSong, isTrue);
+    expect(sung.arrangement.melodyTemplate, MelodyTemplate.odeToJoy);
+    expect(sung.video.lyrics, isNotEmpty);
     controller.reviseSong();
     controller.selectPerformance(PerformanceMode.mad);
-    expect(controller.state.durationSeconds, 15);
-    expect(controller.state.melody, MelodyTemplate.fate);
+    expect(controller.state.melody, MelodyTemplate.odeToJoy);
     await controller.createPreview();
     await Future<void>.delayed(Duration.zero);
     expect(media.transcriptions, 6);
     expect(media.renderRequests.last.video.toJson(), isNot(contains('lyrics')));
+  });
+
+  test('a renamed sound is written with its new name in 文字MV', () async {
+    final media = _FakeMedia();
+    final controller = CreationController(
+      projects: _MemoryProjects(),
+      assets: _RenamableAssets(),
+      media: media,
+      presentation: _FakePresentation(),
+      demo: _FakeDemo(),
+      defaultPerformanceMode: PerformanceMode.lyricMad,
+      defaultMelody: MelodyTemplate.voicePop,
+    );
+    addTearDown(controller.dispose);
+    await controller.startDemo();
+    await controller.createPreview();
+    await Future<void>.delayed(Duration.zero);
+    final before = media.renderRequests.length;
+    String written() => [
+      for (final cue in media.renderRequests.last.video.lyrics)
+        if (media
+                .renderRequests
+                .last
+                .arrangement
+                .events[cue.eventIndex]
+                .assetId ==
+            'clip-0')
+          cue.text,
+    ].join();
+    expect(written(), contains('こ'));
+    await controller.renameClip('clip-0', 'わっ！');
+    controller.refreshNamedPreview();
+    for (var i = 0; i < 100 && media.renderRequests.length == before; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(written(), contains('わっ'));
+    expect(written(), isNot(contains('こ')));
   });
 
   test('deferred choices render only when つくる is pressed', () async {

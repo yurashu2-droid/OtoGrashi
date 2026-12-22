@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CoreText
 import UIKit
 import XCTest
 @testable import Runner
@@ -282,8 +283,8 @@ final class VideoRendererTests: XCTestCase {
     let focused = ProcessInfo.processInfo.environment["OTO_PERFORMANCE_RENDER"] == "1"
     let directory = try evidenceDirectory()
     let modes = focused ? ["sampler", "voiceLead", "neonTune", "loopStation"] : fullChecks
-      ? ["mad", "lyricMad", "collect", "mosaic", "vinyl", "sampler", "voiceLead", "neonTune", "loopStation"]
-      : ["mad", "collect", "mosaic"]
+      ? ["mad", "lyricMad", "lyricSix", "collect", "mosaic", "vinyl", "sampler", "voiceLead", "neonTune", "loopStation"]
+      : ["mad", "lyricMad", "collect", "mosaic"]
     print("MAD_CHECK full=\(fullChecks) modes=\(modes)")
     for mode in modes {
       let requestURL = directory.appendingPathComponent("native-\(mode).json")
@@ -303,6 +304,137 @@ final class VideoRendererTests: XCTestCase {
       try preserveMovie(output, name: "performance-\(mode)")
       try preserveReport(validation, name: "performance-\(mode)")
     }
+  }
+
+  /// Every move of 文字MV, with a face held close, a thing on a table and a
+  /// view with nobody in it, drawn from the requests Dart really writes.
+  func testEveryLyricMoveDrawsLettersAroundThePicture() async throws {
+    XCTAssertEqual(CTFontCopyPostScriptName(LyricDirector.displayFont) as String,
+      "DelaGothicOne-Regular", "the bundled typeface must be found")
+    let directory = try evidenceDirectory()
+    let context = VideoRenderContext()
+    let figures: [(name: String, box: CGRect?)] = [
+      ("face", CGRect(x: 190, y: 0, width: 700, height: 1_920)),
+      ("thing", CGRect(x: 240, y: 560, width: 600, height: 420)), ("view", nil),
+    ]
+    var moves = Set<LyricDirector.Move>()
+    var sheet: [CGImage] = []
+    for name in ["lyricMad", "lyricSix"] {
+      let url = directory.appendingPathComponent("native-\(name).json")
+      let request = try JSONDecoder().decode(VideoRenderRequestPayload.self, from: Data(contentsOf: url))
+      for figure in figures {
+        let director = try LyricDirector(request, context: context, masker: { _ in
+          figure.box.map { Self.oval($0) }
+        })
+        let picture: LyricDirector.Picture = { event, _ in Self.portrait(event.clip, figure.box) }
+        try await director.prepare(picture)
+        XCTAssertEqual(director.scenes.map(\.start), director.scenes.map(\.start).sorted())
+        for scene in director.scenes {
+          let unit = try XCTUnwrap(scene.units.last)
+          let final = try XCTUnwrap(unit.on.last)
+          let settled = min(final + 0.2, scene.end - 0.04)
+          var made: CVPixelBuffer?
+          CVPixelBufferCreate(nil, 360, 640, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &made)
+          let buffer = try XCTUnwrap(made)
+          let sample = Int(settled * 48_000)
+          XCTAssertEqual(director.scene(at: sample).start, scene.start, accuracy: 1e-9)
+          try await director.draw(sample, into: buffer, image: picture)
+          let label = "\(name) \(figure.name) \(scene.move) \(String(unit.chars)) at \(settled)"
+          let colors = LyricDirector.palette[scene.hue % LyricDirector.palette.count]
+          let ink = Self.share(of: scene.move == .raw ? LyricDirector.Tint(0xffffff) : colors.ink, in: buffer)
+          let ground = Self.share(of: colors.ground, in: buffer)
+          switch scene.move {
+          case .raw: XCTAssertGreaterThan(ink, 0.001, label)
+          case .window: XCTAssertTrue((0.05...0.95).contains(ground), "\(label) ground \(ground)")
+          case .rows:
+            // voices sharing the screen bring their own colours
+            let bands = LyricDirector.palette.map { Self.share(of: $0.ground, in: buffer) }
+            XCTAssertGreaterThan(bands.reduce(0, +), 0.1, label)
+          default: XCTAssertTrue((0.03...0.85).contains(ink), "\(label) ink \(ink)")
+          }
+          if moves.insert(scene.move).inserted || sheet.count < 60 {
+            let image = CIImage(cvPixelBuffer: buffer)
+            if let drawn = CIContext().createCGImage(image, from: image.extent) { sheet.append(drawn) }
+          }
+        }
+      }
+    }
+    XCTAssertEqual(moves, Set(LyricDirector.Move.allCases))
+    let rows = (sheet.count + 11) / 12
+    let page = UIGraphicsImageRenderer(size: CGSize(width: 12 * 150, height: rows * 267)).image { _ in
+      for (i, image) in sheet.enumerated() {
+        UIImage(cgImage: image).draw(in: CGRect(x: i % 12 * 150, y: i / 12 * 267, width: 148, height: 265))
+      }
+    }
+    try page.jpegData(compressionQuality: 0.85)?.write(to: directory.appendingPathComponent("lyric-moves.jpg"))
+  }
+
+  func testThePlaceBehindACutOutKeepsItsOwnColours() throws {
+    let url = try evidenceDirectory().appendingPathComponent("native-lyricMad.json")
+    let request = try JSONDecoder().decode(VideoRenderRequestPayload.self, from: Data(contentsOf: url))
+    let director = try LyricDirector(request)
+    let full = CGRect(x: 0, y: 0, width: 1_080, height: 1_920)
+    let sky = CIImage(color: CIColor(red: 0.9, green: 0.1, blue: 0.1))
+      .cropped(to: CGRect(x: 0, y: 960, width: 1_080, height: 960))
+    let someone = CIImage(color: CIColor(red: 0.1, green: 0.9, blue: 0.1))
+      .cropped(to: CGRect(x: 340, y: 400, width: 400, height: 1_100))
+    let picture = someone.composited(over: sky.composited(over:
+      CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.9)))).cropped(to: full)
+    let mask = MadMask(image: CIImage(color: .white).cropped(to: someone.extent), box: someone.extent,
+      rowsFilled: 1, coverage: 0.2)
+    let plate = director.background(picture, mask).plate
+    XCTAssertEqual(plate.extent, full)
+    for (y, channel) in [(1_300, 0), (600, 2)] {
+      var pixel = [UInt8](repeating: 0, count: 4)
+      CIContext().render(plate, toBitmap: &pixel, rowBytes: 4,
+        bounds: CGRect(x: 540, y: y, width: 1, height: 1), format: .RGBA8,
+        colorSpace: CGColorSpaceCreateDeviceRGB())
+      XCTAssertGreaterThan(pixel[channel], 150, "height \(y): \(pixel)")
+      XCTAssertLessThan(pixel[1], 90, "nobody is left at height \(y): \(pixel)")
+    }
+  }
+
+  private static func oval(_ box: CGRect) -> MadMask {
+    let round = CIFilter(name: "CIRadialGradient", parameters: [
+      "inputCenter": CIVector(x: 0, y: 0), "inputRadius0": 98, "inputRadius1": 100,
+      "inputColor0": CIColor.white, "inputColor1": CIColor.black,
+    ])!.outputImage!.transformed(by: CGAffineTransform(scaleX: box.width / 200, y: box.height / 200)
+      .concatenating(CGAffineTransform(translationX: box.midX, y: box.midY)))
+    return MadMask(image: round.cropped(to: box), box: box, rowsFilled: 1, coverage: 0.4)
+  }
+
+  /// A mild room with a skin-coloured oval in it: enough to see what goes where.
+  private static func portrait(_ clip: Int, _ box: CGRect?) -> CIImage {
+    let full = CGRect(x: 0, y: 0, width: 1_080, height: 1_920)
+    let room = CIFilter(name: "CICheckerboard", parameters: [
+      "inputCenter": CIVector(x: 0, y: 0), "inputWidth": 240, "inputSharpness": 1,
+      "inputColor0": CIColor(red: 0.45, green: 0.5, blue: 0.4 + 0.15 * CGFloat(clip % 3)),
+      "inputColor1": CIColor(red: 0.62, green: 0.6, blue: 0.5),
+    ])!.outputImage!.cropped(to: full)
+    guard let box else { return room }
+    return CIImage(color: CIColor(red: 0.85, green: 0.62, blue: 0.5)).cropped(to: box)
+      .applyingFilter("CIBlendWithMask", parameters: [
+        kCIInputBackgroundImageKey: room, kCIInputMaskImageKey: oval(box).image,
+      ]).cropped(to: full)
+  }
+
+  private static func share(of tint: LyricDirector.Tint, in buffer: CVPixelBuffer) -> Double {
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+    let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
+    let row = CVPixelBufferGetBytesPerRow(buffer)
+    let want = [tint.b, tint.g, tint.r].map { Int(($0 * 255).rounded()) }
+    var count = 0
+    for y in stride(from: 0, to: height, by: 2) {
+      for x in stride(from: 0, to: width, by: 2) {
+        let p = base + y * row + x * 4
+        if abs(Int(p[0]) - want[0]) <= 12, abs(Int(p[1]) - want[1]) <= 12,
+          abs(Int(p[2]) - want[2]) <= 12 { count += 1 }
+      }
+    }
+    return Double(count * 4) / Double(width * height)
   }
 
   private enum ProducerFailure: Error, Equatable { case audio }

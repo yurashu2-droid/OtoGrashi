@@ -23,6 +23,7 @@ void main() {
                   seconds: seconds,
                   onMode: (v) => setState(() => mode = v),
                   onDuration: (v) => setState(() => seconds = v),
+                  hasFullLength: mode == PerformanceMode.lyricMad,
                 ),
               ),
             ),
@@ -37,7 +38,7 @@ void main() {
       // the featured forms people reach for come first
       expect(find.byType(ChoiceChip), findsNWidgets(5));
       expect(find.text('39秒・フル'), findsNothing);
-      await tester.tap(find.text('6声・文字MV'));
+      await tester.tap(find.text('文字MV'));
       await tester.pumpAndSettle();
       expect(mode, PerformanceMode.lyricMad);
       await tester.tap(find.text('39秒・フル'));

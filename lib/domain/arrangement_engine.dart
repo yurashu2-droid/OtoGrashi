@@ -16,7 +16,8 @@ Arrangement arrange({
   /// the place of the chosen template's own score.
   List<List<List<int>>>? score,
 }) {
-  if (performanceMode == PerformanceMode.lyricMad) {
+  final lyrics = performanceMode == PerformanceMode.lyricMad;
+  if (lyrics && !melodyTemplate.singsAsLyrics) {
     return arrangeLyricMad(
       clips: clips,
       style: style,
@@ -28,7 +29,8 @@ Arrangement arrange({
   final notes = score == null || !melodyTemplate.isMidiScore
       ? null
       : fitScore(score);
-  if (performanceMode == PerformanceMode.mad ||
+  if (lyrics ||
+      performanceMode == PerformanceMode.mad ||
       performanceMode == PerformanceMode.collect ||
       performanceMode == PerformanceMode.window) {
     return arrangeMad(
@@ -39,6 +41,7 @@ Arrangement arrange({
       seconds: durationSeconds,
       collect: performanceMode == PerformanceMode.collect,
       window: performanceMode == PerformanceMode.window,
+      lyrics: lyrics,
       score: notes,
     );
   }

@@ -46,6 +46,10 @@ struct LyricCuePayload: Decodable {
   let eventIndex: Int
   let text: String
   let offsets: [Int]
+  /// Characters that open a new word.
+  let breaks: [Int]?
+  /// Plain speech outside the beat.
+  let spoken: Bool?
 }
 
 struct VideoCaptionPayload: Decodable {
@@ -299,8 +303,6 @@ struct VideoRenderer {
     let fps = request.videoFPS
     let samplesPerFrame = 48_000 / fps
     let outputFrames = request.arrangement.totalSamples / samplesPerFrame
-    let lyrics = request.arrangement.performanceMode == "lyricMad"
-      ? try LyricDirector(request) : nil
     let requiredIds = Set(request.arrangement.videoEvents.map(\.assetId))
       .union(request.video.events.flatMap(\.assetIds))
     guard requiredIds.allSatisfy({ assets[$0] != nil }) else {
@@ -333,6 +335,14 @@ struct VideoRenderer {
     let prepElapsedMs = (DispatchTime.now().uptimeNanoseconds &- renderStartNs) / 1_000_000
     videoRenderDiagnostic("VIDEO_STAGE audio_and_providers_complete count=\(providers.count) elapsed_ms=\(prepElapsedMs)")
     try checkCancellation(cancellation)
+    let lyrics = request.arrangement.performanceMode == "lyricMad"
+      ? try LyricDirector(request, peaks: audioReport.eventPeaks, context: context) : nil
+    if let lyrics {
+      try await lyrics.prepare { event, sample in
+        try await madImage(event, sample, request: request, providers: providers)
+      }
+      try checkCancellation(cancellation)
+    }
     let waveformPeaks: [CGFloat]
     if lyrics == nil && (request.video.layout == .buildUp || request.arrangement.performanceMode != "natural") {
       waveformPeaks = (try? Self.waveformPeaks(from: audioURL)) ?? []
@@ -463,9 +473,9 @@ struct VideoRenderer {
         try await withTaskCancellationHandler(operation: {
           if let lyrics {
             let sample = frame * samplesPerFrame
-            let shot = lyrics.shot(at: sample)
-            let image = try await madImage(shot.event, sample, request: request, providers: providers)
-            try lyrics.draw(shot, sample: sample, image: image, into: buffer, context: context)
+            try await lyrics.draw(sample, into: buffer) { event, sample in
+              try await madImage(event, sample, request: request, providers: providers)
+            }
             try drawCaptions(request.video.captions.filter {
               sample >= $0.destinationStartSample && sample < $0.destinationStartSample + $0.durationSamples
             }, into: buffer, width: dimensions.width, height: dimensions.height)

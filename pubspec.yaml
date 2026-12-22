@@ -70,6 +70,9 @@ flutter:
     - assets/art/onboarding-moments-v1.webp
     - assets/demo/manifest.json
     - assets/demo/source/
+    # 文字MV stretches these outlines; the licence goes to the notices page
+    - assets/fonts/DelaGothicOne-Regular.ttf
+    - assets/fonts/DelaGothicOne-OFL.txt
 
   # To add assets to your application, add an assets section, like this:
   # assets:

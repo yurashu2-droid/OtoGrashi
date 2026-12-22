@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../design/tokens.dart';
 import '../../media/depth_model.dart';
@@ -376,11 +377,17 @@ String _formatBytes(int bytes) {
 
 var _noticesRegistered = false;
 
-/// Notices for what is not a Dart package: the depth model behind とびだす is
-/// fetched on demand, and the bundled songs are public-domain compositions.
+/// Notices for what is not a Dart package: the typeface of 文字MV, the depth
+/// model behind とびだす (fetched on demand), and the bundled songs, which are
+/// public-domain compositions.
 void _registerNotices() {
   if (_noticesRegistered) return;
   _noticesRegistered = true;
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const [
+      'Dela Gothic One',
+    ], await rootBundle.loadString('assets/fonts/DelaGothicOne-OFL.txt'));
+  });
   LicenseRegistry.addLicense(
     () => Stream<LicenseEntry>.fromIterable(const [
       LicenseEntryWithLineBreaks(['Depth Anything V2 Small (Core ML)'], '''

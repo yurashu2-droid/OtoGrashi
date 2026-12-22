@@ -25,6 +25,11 @@ final class ClipAsset {
   final String sha256;
   final String label;
 
+  /// Someone gave this sound a name; 「録った音 12/23 9:05」 and the names of
+  /// files (IMG_1740) are only where it came from.
+  bool get isNamed => !_automatic.hasMatch(label) && label.trim().isNotEmpty;
+  static final _automatic = RegExp(r'^(録った音 \d.*|[\x00-\x7f]*)$');
+
   ClipAsset withLabel(String value) => ClipAsset(
     id: id,
     relativePath: relativePath,

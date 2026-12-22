@@ -25,7 +25,7 @@ code += r'''
       .filter { $0.pathExtension == "json" &&
         ($0.lastPathComponent.hasPrefix("performance-") || $0.lastPathComponent.hasPrefix("native-")) }
       .sorted { $0.lastPathComponent < $1.lastPathComponent }
-    expect(files.count == 32, "22 arrangements and 10 native movie requests")
+    expect(files.count == 33, "22 arrangements and 11 native movie requests")
     for path in files {
       let request = try JSONDecoder().decode(VideoRenderRequestPayload.self, from: Data(contentsOf: path))
       expect(request.video.totalSamples == request.arrangement.totalSamples, "matching duration")
@@ -33,7 +33,9 @@ code += r'''
         let leads = request.arrangement.events.indices.filter {
           ["phrase", "melody"].contains(request.arrangement.events[$0].role ?? "")
         }
-        expect(request.video.lyrics.map(\.eventIndex) == leads, "one cue per voice event")
+        let cues = request.video.lyrics.map(\.eventIndex)
+        expect(!cues.isEmpty && zip(cues, cues.dropFirst()).allSatisfy { $0.0 < $0.1 }, "cues in order")
+        if request.arrangement.isLyricPiece { expect(cues == leads, "one cue per voice event") }
       }
       for (a,v) in zip(request.arrangement.events, request.arrangement.videoEvents) {
         expect(a.sourceStartSample == v.sourceVideoStartTime.numerator, "same source sample")

@@ -170,26 +170,39 @@ void exportNativeFixtures() {
       suggestedRole: SuggestedRole.texture,
     ),
   ];
-  for (final mode in PerformanceMode.values.where(
-    (v) => v != PerformanceMode.natural,
-  )) {
+  const words = {
+    'sustain': [
+      (text: 'やばい', start: 0, duration: 22000),
+      (text: 'やばい', start: 23000, duration: 24000),
+    ],
+    'texture': [(text: 'マジで', start: 0, duration: 40000)],
+  };
+  for (final (name, mode, melody) in [
+    for (final mode in PerformanceMode.values)
+      if (mode != PerformanceMode.natural)
+        (mode.name, mode, MelodyTemplate.hop),
+    // the piece of its own that 文字MV plays in place of こえポップ
+    ('lyricSix', PerformanceMode.lyricMad, MelodyTemplate.voicePop),
+  ]) {
     final seconds = mode == PerformanceMode.sampler ? 30 : 15;
     final a = arrange(
       clips: clips,
       style: ArrangementStyle.lively,
       seed: 8,
-      melodyTemplate: MelodyTemplate.hop,
+      melodyTemplate: melody,
       performanceMode: mode,
       durationSeconds: seconds,
     );
     final v = VideoRecipe.fromArrangement(
       arrangement: a,
       layout: VideoLayout.buildUp,
+      analyses: clips,
+      words: words,
     );
-    File('ci-artifacts/native-${mode.name}.json').writeAsStringSync(
+    File('ci-artifacts/native-$name.json').writeAsStringSync(
       jsonEncode({
         'schemaVersion': 1,
-        'operationId': 'native-${mode.name}',
+        'operationId': 'native-$name',
         'projectId': 'native',
         'revision': 1,
         'quality': 'preview',

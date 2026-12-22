@@ -42,6 +42,11 @@ const melodyChoices = <MelodyTemplate>[
 ];
 
 extension MelodyTemplateDetails on MelodyTemplate {
+  /// 文字MV plays the chosen song, except where it has a piece of its own:
+  /// ニゲロ！マッテ！ stands in for こえポップ, and its beat for リズムだけ.
+  bool get singsAsLyrics =>
+      this != MelodyTemplate.voicePop && this != MelodyTemplate.none;
+
   /// Songs driven by a bundled three-lane score (melody, bass, keys).
   bool get isMidiScore =>
       scoreId != null ||

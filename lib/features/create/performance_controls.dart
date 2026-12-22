@@ -11,11 +11,15 @@ class PerformanceControls extends StatefulWidget {
     required this.seconds,
     required this.onMode,
     required this.onDuration,
+    this.hasFullLength = false,
   });
   final PerformanceMode mode;
   final int seconds;
   final ValueChanged<PerformanceMode> onMode;
   final ValueChanged<int> onDuration;
+
+  /// The chosen song also runs at 39 seconds.
+  final bool hasFullLength;
 
   /// The forms offered up front; the rest wait behind ほかのつくり方.
   static const featured = [
@@ -32,9 +36,9 @@ class PerformanceControls extends StatefulWidget {
       '声を1音ずつ歌わせて、連打・スクラッチ・分身で曲にする。',
     ),
     PerformanceMode.lyricMad: (
-      '6声・文字MV',
+      '文字MV',
       Icons.text_fields_rounded,
-      '声6つがおすすめ。端末内で日本語を認識し、読めないときは音の名前を表示。名前の編集で文字を指定できます。',
+      '声が言っている言葉が、画面いっぱいの文字になって押し合う。言葉は端末内で聞き取ります。違うときは、音の名前を変えると直せます。',
     ),
     PerformanceMode.collect: (
       'あつめる',
@@ -128,7 +132,7 @@ class _PerformanceControlsState extends State<PerformanceControls> {
             for (final (value, label) in [
               (15, '15秒'),
               (30, '30秒・展開あり'),
-              if (mode == PerformanceMode.lyricMad) (39, '39秒・フル'),
+              if (widget.hasFullLength) (39, '39秒・フル'),
             ])
               _LengthPill(
                 label: label,

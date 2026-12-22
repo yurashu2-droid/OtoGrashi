@@ -30,6 +30,7 @@ Arrangement arrangeMad({
   required int seconds,
   bool collect = false,
   bool window = false,
+  bool lyrics = false,
   List<List<List<int>>>? score,
 }) {
   if (seconds != 15 && seconds != 30) {
@@ -84,7 +85,10 @@ Arrangement arrangeMad({
         ? PerformanceMode.collect
         : window
         ? PerformanceMode.window
+        : lyrics
+        ? PerformanceMode.lyricMad
         : PerformanceMode.mad,
+    chosenSong: lyrics,
   );
 }
 
@@ -968,6 +972,7 @@ class _MadBuilder {
     required ArrangementStyle style,
     required MelodyTemplate melodyTemplate,
     PerformanceMode performanceMode = PerformanceMode.mad,
+    bool chosenSong = false,
     String? leadId,
   }) {
     // Stay inside the event budget: thin hats first, then stabs, then chops.
@@ -1006,7 +1011,9 @@ class _MadBuilder {
     ];
     final (kickVoice, _) = kit['kick']!;
     return Arrangement(
-      templateId: '${performanceMode.name}-${total ~/ _sampleRate}-${melodyTemplate.name}',
+      templateId:
+          '${chosenSong ? Arrangement.chosenSongPrefix : '${performanceMode.name}-'}'
+          '${total ~/ _sampleRate}-${melodyTemplate.name}',
       templateVersion: 1,
       analysisVersion: 1,
       rendererVersion: 1,

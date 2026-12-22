@@ -1139,6 +1139,7 @@ class _CollectScreen extends StatelessWidget {
                           seconds: controller.state.durationSeconds,
                           onMode: controller.selectPerformance,
                           onDuration: controller.selectDuration,
+                          hasFullLength: controller.state.hasFullLength,
                         ),
                       ),
                     ),
@@ -1416,7 +1417,7 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
           decoration: InputDecoration(
             hintText: '例：友だちのわっ！',
             helperText: widget.controller.state.performanceMode == PerformanceMode.lyricMad
-                ? 'この声の文字を指定します（動画には先頭20文字まで）'
+                ? '文字MVには、この名前が文字になって出ます（声が言っている言葉がおすすめ）'
                 : null,
             helperMaxLines: 2,
           ),
@@ -1473,61 +1474,38 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
             const SizedBox(height: 18),
             const _SectionLabel('曲'),
             const SizedBox(height: 8),
-            if (state.performanceMode == PerformanceMode.lyricMad)
-              Wrap(
-                spacing: 6,
+            // one sliding row, so the list of songs never pushes the page down
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              clipBehavior: Clip.none,
+              child: Row(
                 children: [
-                  _PillChoice(
-                    label: 'ニゲロ！マッテ！',
-                    tooltip: '声の掛け合いから転調する専用曲',
-                    selected: state.melody != MelodyTemplate.none,
-                    onTap: () {
-                      if (state.melody == MelodyTemplate.none) {
-                        widget.controller.selectMelody(MelodyTemplate.voicePop);
-                      }
-                    },
-                  ),
-                  _PillChoice(
-                    label: MelodyTemplate.none.label,
-                    tooltip: MelodyTemplate.none.description,
-                    selected: state.melody == MelodyTemplate.none,
-                    onTap: () => widget.controller.selectMelody(MelodyTemplate.none),
-                  ),
+                  // a song from outside the app comes first, under its own name
+                  if (state.song case final song?)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: _PillChoice(
+                        label: song.title,
+                        tooltip: MelodyTemplate.imported.description,
+                        selected: state.melody == MelodyTemplate.imported,
+                        onTap: () => widget.controller.selectMelody(
+                          MelodyTemplate.imported,
+                        ),
+                      ),
+                    ),
+                  for (final (melody, label, tooltip) in _songs(state))
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: _PillChoice(
+                        label: label,
+                        tooltip: tooltip,
+                        selected: state.melody == melody,
+                        onTap: () => widget.controller.selectMelody(melody),
+                      ),
+                    ),
                 ],
-              )
-            else
-              // one sliding row, so the list of songs never pushes the page down
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                clipBehavior: Clip.none,
-                child: Row(
-                  children: [
-                    // a song from outside the app comes first, under its own name
-                    if (state.song case final song?)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _PillChoice(
-                          label: song.title,
-                          tooltip: MelodyTemplate.imported.description,
-                          selected: state.melody == MelodyTemplate.imported,
-                          onTap: () => widget.controller.selectMelody(
-                            MelodyTemplate.imported,
-                          ),
-                        ),
-                      ),
-                    for (final melody in melodyChoices)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _PillChoice(
-                          label: melody.label,
-                          tooltip: melody.description,
-                          selected: state.melody == melody,
-                          onTap: () => widget.controller.selectMelody(melody),
-                        ),
-                      ),
-                  ],
-                ),
               ),
+            ),
             const SizedBox(height: 6),
             Text(
               _songDescription(state),
@@ -1538,6 +1516,7 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
               seconds: state.durationSeconds,
               onMode: widget.controller.selectPerformance,
               onDuration: widget.controller.selectDuration,
+              hasFullLength: state.hasFullLength,
             ),
             // MAD, あつめる and とびだす build their own arc; the mood would
             // change nothing there, so it is not offered
@@ -1682,12 +1661,26 @@ class _ArrangeScreenState extends State<_ArrangeScreen> {
   Future<void> _showAdjustments(BuildContext context) =>
       showAdjustmentsSheet(context, widget.controller);
 
+  /// 文字MV opens its list with the piece written for it.
+  List<(MelodyTemplate, String, String)> _songs(CreationState state) => [
+    if (state.performanceMode == PerformanceMode.lyricMad)
+      const (
+        MelodyTemplate.voicePop,
+        CreationState.lyricPieceTitle,
+        '声の掛け合いから転調する専用曲',
+      ),
+    for (final melody in melodyChoices)
+      if (state.performanceMode != PerformanceMode.lyricMad ||
+          melody != MelodyTemplate.voicePop)
+        (melody, melody.label, melody.description),
+  ];
+
   /// One line under the songs: what the chosen one is, or whose it is.
   String _songDescription(CreationState state) {
-    if (state.performanceMode == PerformanceMode.lyricMad) {
+    if (state.hasFullLength) {
       return state.melody == MelodyTemplate.none
-          ? '原声を刻んでリズムと文字を合わせます。'
-          : '声だけで歌・ベース・ドラムを作ります。15秒はサビ、39秒はイントロから。';
+          ? '原声を刻んで、リズムと文字を合わせます。'
+          : '声の掛け合いから転調する専用曲。声6つがおすすめ。15秒はサビ、39秒はイントロから。';
     }
     if (state.performanceMode == PerformanceMode.mad &&
         state.clips.length == 1) {
