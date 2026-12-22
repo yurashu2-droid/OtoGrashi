@@ -407,7 +407,7 @@ final class VideoRendererTests: XCTestCase {
   /// A mild room with a skin-coloured oval in it: enough to see what goes where.
   private static func portrait(_ clip: Int, _ box: CGRect?) -> CIImage {
     let full = CGRect(x: 0, y: 0, width: 1_080, height: 1_920)
-    let room = CIFilter(name: "CICheckerboard", parameters: [
+    let room = CIFilter(name: "CICheckerboardGenerator", parameters: [
       "inputCenter": CIVector(x: 0, y: 0), "inputWidth": 240, "inputSharpness": 1,
       "inputColor0": CIColor(red: 0.45, green: 0.5, blue: 0.4 + 0.15 * CGFloat(clip % 3)),
       "inputColor1": CIColor(red: 0.62, green: 0.6, blue: 0.5),
