@@ -24,7 +24,12 @@ final class LyricDirector {
       g = Double((hex >> 8) & 255) / 255
       b = Double(hex & 255) / 255
     }
-    var cg: CGColor { CGColor(red: r, green: g, blue: b, alpha: 1) }
+    /// In the page's own space: `CGColor(red:green:blue:alpha:)` is Generic RGB
+    /// and would shift every band away from the ground drawn by Core Image.
+    var cg: CGColor {
+      CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [r, g, b, 1].map { CGFloat($0) })
+        ?? CGColor(red: r, green: g, blue: b, alpha: 1)
+    }
     var vector: CIVector { CIVector(x: r, y: g, z: b) }
   }
 
